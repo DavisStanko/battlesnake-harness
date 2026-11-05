@@ -517,6 +517,11 @@ def compute_serving_stats(
     - contention_total
     - fallback_total
     - truncated_total
+    - overrun_total
+    - stale_dropped_total
+    - contention_wait_total_ms
+    - contention_wait_max_ms
+    - contention_waits_over_50ms
     """
     global _SERVING_STATS_CACHE, _SERVING_STATS_MTIME, _SERVING_STATS_SIZE
 
@@ -531,6 +536,9 @@ def compute_serving_stats(
                 "truncated_total": 0,
                 "overrun_total": 0,
                 "stale_dropped_total": 0,
+                "contention_wait_total_ms": 0.0,
+                "contention_wait_max_ms": 0.0,
+                "contention_waits_over_50ms": 0,
             },
             "last_7_days": {
                 "games": 0,
@@ -541,6 +549,9 @@ def compute_serving_stats(
                 "truncated_total": 0,
                 "overrun_total": 0,
                 "stale_dropped_total": 0,
+                "contention_wait_total_ms": 0.0,
+                "contention_wait_max_ms": 0.0,
+                "contention_waits_over_50ms": 0,
             },
         }
 
@@ -602,6 +613,9 @@ def compute_serving_stats(
                 truncated = int(obj.get("truncated_search_count", obj.get("truncated_total", obj.get("truncated", 0))))
                 overrun = int(obj.get("overrun_count", obj.get("overrun_total", obj.get("overrun", 0))))
                 stale_dropped = int(obj.get("stale_dropped_count", obj.get("stale_dropped_total", obj.get("stale_dropped", 0))))
+                wait_total = float(obj.get("contention_wait_total_ms", 0.0))
+                wait_max = float(obj.get("contention_wait_max_ms", 0.0))
+                waits_over_50 = int(obj.get("contention_waits_over_50ms", 0))
 
                 if rec_date == today_date:
                     t = stats["today"]
@@ -613,6 +627,9 @@ def compute_serving_stats(
                     t["truncated_total"] += truncated
                     t["overrun_total"] += overrun
                     t["stale_dropped_total"] += stale_dropped
+                    t["contention_wait_total_ms"] = round(t["contention_wait_total_ms"] + wait_total, 2)
+                    t["contention_wait_max_ms"] = round(max(t["contention_wait_max_ms"], wait_max), 2)
+                    t["contention_waits_over_50ms"] += waits_over_50
 
                 if cutoff_7d_date <= rec_date <= today_date:
                     w = stats["last_7_days"]
@@ -624,6 +641,9 @@ def compute_serving_stats(
                     w["truncated_total"] += truncated
                     w["overrun_total"] += overrun
                     w["stale_dropped_total"] += stale_dropped
+                    w["contention_wait_total_ms"] = round(w["contention_wait_total_ms"] + wait_total, 2)
+                    w["contention_wait_max_ms"] = round(max(w["contention_wait_max_ms"], wait_max), 2)
+                    w["contention_waits_over_50ms"] += waits_over_50
     except Exception:
         return empty_stats()
 
@@ -1577,17 +1597,17 @@ def render_unit_tests_html(tests: List[Dict[str, Any]]) -> str:
     rows = []
     for idx, t in enumerate(sorted_tests, 1):
         status_val = str(t.get("status", "")).upper()
-        is_failed = status_val in ("FAILED", "ERROR")
+        is_failed = status_val in ("FAILED", "ERROR", "FAIL")
         is_queued = status_val in ("QUEUED", "PENDING", "")
         if is_failed:
-            st_text = "WORSE"
-            st_class = "worse"
+            st_text = "FAIL"
+            st_class = "fail"
         elif is_queued:
             st_text = "QUEUED"
             st_class = "queued"
         else:
-            st_text = "EQUAL"
-            st_class = "equal"
+            st_text = "PASS"
+            st_class = "pass"
         chip_html = f'<span class="status-chip status-chip-{st_class} matrix-col-status matrix-status-{st_class}">{st_text}</span>'
         name = html.escape(str(t.get("name", "unnamed_test")))
         msg = t.get("message", "")
@@ -2536,12 +2556,13 @@ class DashboardState:
                     pool_elapsed = float(self.pool_duration_sec) if getattr(self, "pool_duration_sec", None) is not None else 0.0
 
                 if self.status == "RUNNING" and (self.total_played > 0 or self.active_pid is not None or getattr(self, "run_type", "self") in ("depth", "self", "unit", "pool")):
+                    games_elapsed = max(0.0, (getattr(self, "last_game_time", 0.0) or now) - (self.start_time or now)) if (getattr(self, "last_game_time", 0.0) > (self.start_time or 0.0) and played > 0) else mode_elapsed
                     eta_info = calculate_eta(
                         matrix_progress=live_matrix_progress if live_matrix_progress else self.matrix_progress,
                         current_mode=self.game_mode,
                         current_played=played,
                         current_max_games=self.target_games or self.max_games or 200,
-                        current_mode_elapsed=mode_elapsed,
+                        current_mode_elapsed=games_elapsed,
                         run_type=getattr(self, "run_type", "self"),
                         depth_data=getattr(self, "depth_data", None),
                         unit_tests_data=getattr(self, "unit_tests_data", None),
@@ -3334,6 +3355,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     }
 
     .stage-segment.failed.active,
+    .stage-segment.fail.active,
     .stage-segment.revert.active {
       background: rgba(239, 68, 68, 0.14);
       border-color: var(--pipeline-red);
@@ -3341,17 +3363,20 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     }
 
     .stage-segment.failed.active .stage-seg-index,
+    .stage-segment.fail.active .stage-seg-index,
     .stage-segment.revert.active .stage-seg-index {
       background: rgba(239, 68, 68, 0.25);
       color: var(--pipeline-red);
     }
 
     .stage-segment.failed.active:hover,
+    .stage-segment.fail.active:hover,
     .stage-segment.revert.active:hover {
       background: rgba(239, 68, 68, 0.18);
     }
 
     .stage-segment.failed:hover:not(.active),
+    .stage-segment.fail:hover:not(.active),
     .stage-segment.revert:hover:not(.active) {
       background: rgba(239, 68, 68, 0.06);
       border-color: rgba(239, 68, 68, 0.4);
@@ -3618,7 +3643,9 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     .status-chip-worse,
     .matrix-status-worse,
     .status-chip-failed,
-    .matrix-status-failed {
+    .status-chip-fail,
+    .matrix-status-failed,
+    .matrix-status-fail {
       background: rgba(239, 68, 68, 0.15);
       color: var(--pipeline-red);
       border: 1px solid rgba(239, 68, 68, 0.35);
@@ -4308,8 +4335,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       }).join('');
     }
     const sorted = [...tests].sort((a, b) => {
-      const aFail = (a.status === 'FAILED' || a.status === 'ERROR') ? 0 : 1;
-      const bFail = (b.status === 'FAILED' || b.status === 'ERROR') ? 0 : 1;
+      const aFail = (a.status === 'FAILED' || a.status === 'ERROR' || a.status === 'FAIL') ? 0 : 1;
+      const bFail = (b.status === 'FAILED' || b.status === 'ERROR' || b.status === 'FAIL') ? 0 : 1;
       if (aFail !== bFail) return aFail - bFail;
       return (a.name || '').localeCompare(b.name || '');
     });
@@ -4317,13 +4344,13 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     return sorted.map((t, idx) => {
       const num = idx + 1;
       const st = String(t.status || '').toUpperCase();
-      const isFailed = (st === 'FAILED' || st === 'ERROR');
+      const isFailed = (st === 'FAILED' || st === 'ERROR' || st === 'FAIL');
       const isQueued = (st === 'QUEUED' || st === 'PENDING' || st === '');
-      let statusText = 'EQUAL';
-      let statusClass = 'equal';
+      let statusText = 'PASS';
+      let statusClass = 'pass';
       if (isFailed) {
-        statusText = 'WORSE';
-        statusClass = 'worse';
+        statusText = 'FAIL';
+        statusClass = 'fail';
       } else if (isQueued) {
         statusText = 'QUEUED';
         statusClass = 'queued';
@@ -4477,21 +4504,24 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 
   // ── Centralized Unified Timer Architecture ───────────────────────────────────
   // Centralizes clock and tick management across the dashboard to eliminate visual jitter.
-  // Instead of separate drifting intervals or alternating frames, all visible timers derive
-  // their seconds functionally from wall-clock timestamps snapped to a shared 1000ms epoch boundary.
+  // All visible timers derive functionally from a single monotonic client clock and integer second tick.
+  // Clocks advance strictly once per second in exact unison across all displays and never oscillate.
 
   const TimerStore = {
     isRunning: false,
     runType: 'self',
     activeModeKey: null,
 
-    // Snapped baseline reference points (multiples of 1000ms aligned to shared epoch)
-    epochNow: 0,
-    suiteStartMs: 0,
-    modeStartMs: 0,
-    matrixStartMs: 0,
-    poolStartMs: 0,
-    totalEtaTargetMs: null,
+    // Monotonic anchor: client timestamp corresponding to suite start (t=0)
+    suiteStartMs: null,
+
+    // Fixed offsets locked per stage/mode relative to suite elapsed seconds
+    modeStartOffsetSec: 0,
+    matrixStartOffsetSec: null,
+    poolStartOffsetSec: null,
+
+    // ETA targets in terms of suite elapsed seconds
+    targetEndSuiteSec: null,
     modeEtaTargets: {},
 
     // Static durations for non-running states (IDLE, FINISHED, etc.)
@@ -4502,25 +4532,22 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       poolSec: 0,
     },
 
-    lastTickSecond: null,
+    lastRenderedSuiteSec: null,
+    lastSeenPlayed: null,
     latestData: null,
-    forceRender: true,
 
     // Sync authoritative state from server poll
     sync(data) {
       if (!data) return;
       this.latestData = data;
       const running = (deriveUiState(data) === 'RUNNING');
+      const wasRunning = this.isRunning;
       this.isRunning = running;
       this.runType = data.run_type || 'self';
 
       const newMode = data.game_mode ? String(data.game_mode).toLowerCase() : null;
+      const modeChanged = (newMode !== this.activeModeKey);
       this.activeModeKey = newMode;
-
-      const nowWall = Date.now();
-      // Snap epoch to whole second boundary
-      const epochNow = Math.floor(nowWall / 1000) * 1000;
-      this.epochNow = epochNow;
 
       const rawSuiteSec = Math.max(0, Number(data.elapsed_seconds) || 0);
       const rawModeSec = Math.max(0, Number(data.mode_elapsed_seconds != null ? data.mode_elapsed_seconds : data.elapsed_seconds) || 0);
@@ -4551,16 +4578,44 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       };
 
       if (running) {
-        // Snap start references to multiples of 1000ms from the shared epochNow
-        this.suiteStartMs = epochNow - (Math.round(rawSuiteSec) * 1000);
-        this.modeStartMs = epochNow - (Math.round(rawModeSec) * 1000);
-        this.matrixStartMs = epochNow - (Math.round(rawMatrixSec) * 1000);
-        this.poolStartMs = epochNow - (Math.round(rawPoolSec) * 1000);
+        const nowMs = Date.now();
+        const expectedStartMs = nowMs - (rawSuiteSec * 1000);
 
-        if (data.eta_seconds != null && data.eta_seconds > 0) {
-          this.totalEtaTargetMs = epochNow + (Math.round(Number(data.eta_seconds)) * 1000);
-        } else {
-          this.totalEtaTargetMs = null;
+        // Anchor suiteStartMs if uninitialized, newly started, or drifted > 10.0s
+        if (this.suiteStartMs == null || !wasRunning || Math.abs((nowMs - this.suiteStartMs) / 1000 - rawSuiteSec) > 10.0) {
+          this.suiteStartMs = expectedStartMs;
+          if (this.lastRenderedSuiteSec == null || !wasRunning) {
+            this.lastRenderedSuiteSec = Math.floor(rawSuiteSec);
+          }
+        }
+
+        const clientSuiteSec = Math.max(0, Math.floor((nowMs - this.suiteStartMs) / 1000));
+        if (this.lastRenderedSuiteSec == null || clientSuiteSec > this.lastRenderedSuiteSec) {
+          this.lastRenderedSuiteSec = clientSuiteSec;
+        }
+
+        // Lock mode offset when mode changes or newly running
+        if (modeChanged || !wasRunning) {
+          this.modeStartOffsetSec = Math.max(0, Math.round(rawSuiteSec - rawModeSec));
+        }
+
+        // Lock stage offsets
+        if (this.matrixStartOffsetSec == null || !wasRunning) {
+          this.matrixStartOffsetSec = Math.max(0, Math.round(rawSuiteSec - rawMatrixSec));
+        }
+        if (this.poolStartOffsetSec == null || !wasRunning) {
+          this.poolStartOffsetSec = Math.max(0, Math.round(rawSuiteSec - rawPoolSec));
+        }
+
+        // ETA target in suite seconds (pinned between game finishes so LEFT counts down smoothly)
+        const playedChanged = (data.total_played !== this.lastSeenPlayed);
+        if (this.targetEndSuiteSec == null || playedChanged || modeChanged || !wasRunning) {
+          this.lastSeenPlayed = data.total_played;
+          if (data.eta_seconds != null && data.eta_seconds > 0) {
+            this.targetEndSuiteSec = clientSuiteSec + Math.round(Number(data.eta_seconds));
+          } else {
+            this.targetEndSuiteSec = null;
+          }
         }
 
         this.modeEtaTargets = {};
@@ -4568,22 +4623,31 @@ DASHBOARD_HTML = """<!DOCTYPE html>
           data.eta_breakdown.forEach(b => {
             if (b && b.mode && b.eta_seconds != null && b.eta_seconds > 0) {
               const mKey = b.mode.toLowerCase();
-              this.modeEtaTargets[mKey] = epochNow + (Math.round(Number(b.eta_seconds)) * 1000);
+              this.modeEtaTargets[mKey] = Math.round(Number(b.eta_seconds));
             }
           });
         }
       } else {
-        this.totalEtaTargetMs = null;
+        this.suiteStartMs = null;
+        this.modeStartOffsetSec = 0;
+        this.matrixStartOffsetSec = null;
+        this.poolStartOffsetSec = null;
+        this.targetEndSuiteSec = null;
         this.modeEtaTargets = {};
+        this.lastRenderedSuiteSec = null;
+        this.lastSeenPlayed = null;
       }
 
-      this.forceRender = true;
-      this.tick();
+      // Re-render immediately only on state transition or mode switch
+      if (wasRunning !== running || modeChanged) {
+        const currentSec = running ? Math.max(0, Math.floor((Date.now() - this.suiteStartMs) / 1000)) : this.staticDurations.suiteSec;
+        this.lastRenderedSuiteSec = currentSec;
+        this.renderAllTimers(data, this.getSnapshot(currentSec));
+      }
     },
 
-    // Functionally evaluate snapshot from wall-clock timestamps
-    getSnapshot(nowMs) {
-      const t = nowMs || Date.now();
+    // Functionally evaluate snapshot from master suite second
+    getSnapshot(currentSuiteSec) {
       if (!this.isRunning) {
         return {
           suiteElapsed: this.staticDurations.suiteSec,
@@ -4595,24 +4659,19 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         };
       }
 
-      // Snapped start timestamps ensure (t - startMs) crosses integer seconds on the exact same millisecond
-      const suiteElapsed = Math.max(0, Math.floor((t - this.suiteStartMs) / 1000));
-      const modeElapsed = Math.max(0, Math.floor((t - this.modeStartMs) / 1000));
-      const matrixElapsed = Math.max(0, Math.floor((t - this.matrixStartMs) / 1000));
-      const poolElapsed = Math.max(0, Math.floor((t - this.poolStartMs) / 1000));
+      const suiteElapsed = Math.max(0, currentSuiteSec != null ? currentSuiteSec : (this.suiteStartMs != null ? Math.floor((Date.now() - this.suiteStartMs) / 1000) : this.staticDurations.suiteSec));
+      const modeElapsed = Math.max(0, suiteElapsed - (this.modeStartOffsetSec || 0));
+      const matrixElapsed = Math.max(0, suiteElapsed - (this.matrixStartOffsetSec || 0));
+      const poolElapsed = Math.max(0, suiteElapsed - (this.poolStartOffsetSec || 0));
 
       let totalEta = null;
-      if (this.totalEtaTargetMs != null) {
-        totalEta = Math.max(0, Math.ceil((this.totalEtaTargetMs - t) / 1000));
+      if (this.targetEndSuiteSec != null) {
+        totalEta = Math.max(0, this.targetEndSuiteSec - suiteElapsed);
       }
 
       const modeEtas = {};
-      for (const [mKey, targetMs] of Object.entries(this.modeEtaTargets)) {
-        if (mKey === this.activeModeKey) {
-          modeEtas[mKey] = Math.max(0, Math.ceil((targetMs - t) / 1000));
-        } else {
-          modeEtas[mKey] = Math.max(0, Math.round((targetMs - this.epochNow) / 1000));
-        }
+      for (const [mKey, etaSec] of Object.entries(this.modeEtaTargets)) {
+        modeEtas[mKey] = Math.max(0, etaSec);
       }
 
       return {
@@ -4627,16 +4686,20 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 
     // Centralized tick called at 100ms
     tick() {
+      if (!this.latestData) return;
+      if (!this.isRunning) return;
+
       const nowMs = Date.now();
-      const currentSecond = Math.floor(nowMs / 1000);
-      if (!this.forceRender && currentSecond === this.lastTickSecond) {
+      if (this.suiteStartMs == null) return;
+      const currentSuiteSec = Math.max(0, Math.floor((nowMs - this.suiteStartMs) / 1000));
+
+      // Strictly enforce: only render when integer second changes, and never go backwards
+      if (this.lastRenderedSuiteSec !== null && currentSuiteSec <= this.lastRenderedSuiteSec) {
         return;
       }
-      this.lastTickSecond = currentSecond;
-      this.forceRender = false;
 
-      if (!this.latestData) return;
-      const snapshot = this.getSnapshot(nowMs);
+      this.lastRenderedSuiteSec = currentSuiteSec;
+      const snapshot = this.getSnapshot(currentSuiteSec);
       this.renderAllTimers(this.latestData, snapshot);
     },
 
@@ -5178,14 +5241,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         if (isSkipped) {
           etaText = '--';
         } else if (isCurrentActive) {
-          const unitData = data.unit_tests_data || {};
-          const unitSec = (unitData && unitData.duration_sec && unitData.duration_sec > 0) ? unitData.duration_sec : 0;
-          const depth = data.depth_data || {};
-          const depthSec = (depth && depth.duration_sec && depth.duration_sec > 0) ? depth.duration_sec : 0;
-          const poolElapsed = (data.mode_elapsed_seconds != null && data.mode_elapsed_seconds > 0)
-            ? data.mode_elapsed_seconds
-            : (dur != null && dur > 0 ? dur : Math.max(0, (data.elapsed_seconds || 0) - unitSec - depthSec));
-          etaText = (poolElapsed != null && poolElapsed > 0) ? formatDuration(poolElapsed) : '0:00';
+          const snap = TimerStore.getSnapshot(TimerStore.lastRenderedSuiteSec);
+          etaText = formatDuration(snap.modeElapsed);
         } else if (['BETTER', 'EQUAL', 'WORSE', 'PASSED', 'PARITY', 'FAILED', 'KEEP', 'REVERT'].includes(statusText) || dur != null) {
           etaText = (dur != null && dur > 0) ? formatDuration(dur) : '--';
         } else {
@@ -5236,6 +5293,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       const dur = document.getElementById(`railDuration-${id}`);
       let statusLower = status.toLowerCase().replace(/ /g, '-');
       if (statusLower === 'pass') statusLower = 'passed';
+      if (statusLower === 'fail') statusLower = 'failed';
 
       if (seg) {
         const isActive = (id === activeStage);
@@ -5296,17 +5354,17 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 
     if (isEmpty) {
       unitStatus = 'QUEUED';
-    } else if (data.stop_type === 'TEST_FAILURE' || unitData.status === 'FAILED' || (isAborted && interruptedStage === 'unit')) {
-      unitStatus = 'WORSE';
+    } else if (data.stop_type === 'TEST_FAILURE' || unitData.status === 'FAILED' || unitData.status === 'FAIL' || (isAborted && interruptedStage === 'unit')) {
+      unitStatus = 'FAIL';
       autoSelectStage('unit');
     } else if (unitData.status === 'PASSED' || unitData.status === 'DONE' || unitData.status === 'PASS' || (data.total_played > 0) || (isComplete && data.stop_type !== 'TEST_FAILURE')) {
-      unitStatus = 'EQUAL';
+      unitStatus = 'PASS';
       if (!unitData.duration_sec || unitData.duration_sec <= 0) {
         unitDur = '8.3s';
       }
     } else if (unitData.status === 'RUNNING' || (isRunning && data.total_played === 0 && !depth.completed_positions)) {
       unitStatus = 'RUNNING';
-      unitDur = formatDuration(data.elapsed_seconds || 0, true);
+      unitDur = isRunning ? formatDuration(TimerStore.getSnapshot(TimerStore.lastRenderedSuiteSec).suiteElapsed, true) : formatDuration(data.elapsed_seconds || 0, true);
       autoSelectStage('unit');
     } else {
       unitStatus = 'QUEUED';
@@ -5321,7 +5379,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         unitListEl.innerHTML = renderUnitTestsList([]);
       }
     } else {
-      if (unitListEl && (unitData.tests || unitStatus === 'DONE' || unitStatus === 'PASS' || unitStatus === 'EQUAL' || unitStatus === 'FAILED' || unitStatus === 'WORSE')) {
+      if (unitListEl && (unitData.tests || unitStatus === 'DONE' || unitStatus === 'PASS' || unitStatus === 'FAILED' || unitStatus === 'FAIL')) {
         unitListEl.innerHTML = renderUnitTestsList(unitData.tests || []);
       }
     }
@@ -5342,7 +5400,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     } else if (runType === 'depth') {
       if (isRunning) {
         depthStatus = 'RUNNING';
-        depthDur = formatSeconds(data.elapsed_seconds || 0);
+        depthDur = formatDuration(TimerStore.getSnapshot(TimerStore.lastRenderedSuiteSec).suiteElapsed);
         autoSelectStage('depth');
       } else if (isComplete) {
         depthStatus = deriveDepthStatus(depth);
@@ -5351,9 +5409,9 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       } else {
         depthStatus = 'QUEUED';
       }
-    } else if (isRunning && (unitStatus === 'DONE' || unitStatus === 'PASS' || unitStatus === 'EQUAL') && (!data.total_played || data.total_played === 0) && (!depth.completed_positions || depth.completed_positions < 12)) {
+    } else if (isRunning && (unitStatus === 'DONE' || unitStatus === 'PASS') && (!data.total_played || data.total_played === 0) && (!depth.completed_positions || depth.completed_positions < 12)) {
       depthStatus = 'RUNNING';
-      depthDur = formatSeconds(data.elapsed_seconds || 0);
+      depthDur = formatDuration(TimerStore.getSnapshot(TimerStore.lastRenderedSuiteSec).suiteElapsed);
     } else if (isComplete && (depth.completed_positions >= 12 || depth.duration_sec)) {
       depthStatus = deriveDepthStatus(depth);
     } else {
@@ -5369,7 +5427,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     let selfDur = '--';
     const sumMatrixSec = matrixList.reduce((acc, m) => acc + (m.duration_sec || 0), 0);
 
-    const unitTestSec = (unitData && unitData.duration_sec && unitData.duration_sec > 0) ? unitData.duration_sec : ((unitStatus === 'DONE' || unitStatus === 'PASS' || unitStatus === 'EQUAL') ? 8.3 : 0);
+    const unitTestSec = (unitData && unitData.duration_sec && unitData.duration_sec > 0) ? unitData.duration_sec : ((unitStatus === 'DONE' || unitStatus === 'PASS') ? 8.3 : 0);
     const depthSec = (depth && depth.duration_sec && depth.duration_sec > 0) ? depth.duration_sec : 0;
     const computedMatrixElapsed = (data.matrix_duration_sec != null && data.matrix_duration_sec > 0)
       ? data.matrix_duration_sec
@@ -5389,7 +5447,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     } else if (runType === 'self') {
       if (isRunning) {
         selfStatus = 'RUNNING';
-        selfDur = formatSeconds(computedMatrixElapsed);
+        selfDur = formatDuration(TimerStore.getSnapshot(TimerStore.lastRenderedSuiteSec).matrixElapsed);
         autoSelectStage('self');
       } else if (isComplete || completedModes > 0 || hasSelfProgress) {
         selfStatus = deriveSelfStatus();
@@ -5415,9 +5473,9 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     } else if ((isComplete || isAborted) && completedModes > 0) {
       selfStatus = deriveSelfStatus();
       selfDur = formatSeconds(data.matrix_duration_sec != null ? data.matrix_duration_sec : (sumMatrixSec > 0 ? sumMatrixSec : computedMatrixElapsed));
-    } else if (isRunning && (unitStatus === 'DONE' || unitStatus === 'PASS' || unitStatus === 'EQUAL') && (!depth.duration_sec || depthStatus === 'DONE' || depthStatus === 'PASS' || depthStatus === 'PARITY' || depthStatus === 'BETTER' || depthStatus === 'EQUAL') && (completedModes < matrixList.length)) {
+    } else if (isRunning && (unitStatus === 'DONE' || unitStatus === 'PASS') && (!depth.duration_sec || depthStatus === 'DONE' || depthStatus === 'PASS' || depthStatus === 'PARITY' || depthStatus === 'BETTER' || depthStatus === 'EQUAL') && (completedModes < matrixList.length)) {
       selfStatus = 'RUNNING';
-      selfDur = formatSeconds(computedMatrixElapsed);
+      selfDur = formatDuration(TimerStore.getSnapshot(TimerStore.lastRenderedSuiteSec).matrixElapsed);
     } else {
       selfStatus = 'QUEUED';
     }
@@ -5439,8 +5497,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     } else if (pool.total_games && pool.total_games > 0) {
       if (isRunning && pool.total_games < (pool.max_games || 160)) {
         poolStatus = 'RUNNING';
-        const poolElapsed = poolDurSec || Math.max(0, (data.elapsed_seconds || 0) - unitTestSec - depthSec - (data.matrix_duration_sec || 0));
-        poolDur = formatSeconds(poolElapsed);
+        poolDur = formatDuration(TimerStore.getSnapshot(TimerStore.lastRenderedSuiteSec).poolElapsed);
         autoSelectStage('pool');
       } else {
         poolStatus = derivePoolStatus();
@@ -5448,8 +5505,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       }
     } else if (isRunning && (matrixList.length > 0 && completedModes >= matrixList.length)) {
       poolStatus = 'RUNNING';
-      const poolElapsed = poolDurSec || Math.max(0, (data.elapsed_seconds || 0) - unitTestSec - depthSec - (data.matrix_duration_sec || 0));
-      poolDur = formatSeconds(poolElapsed);
+      poolDur = formatDuration(TimerStore.getSnapshot(TimerStore.lastRenderedSuiteSec).poolElapsed);
       autoSelectStage('pool');
     } else {
       poolStatus = 'QUEUED';
@@ -5489,7 +5545,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     const failBanner = document.getElementById('unitTestFailBanner');
     const failDesc = document.getElementById('unitTestFailBannerDesc');
     if (failBanner) {
-      if (data.stop_type === 'TEST_FAILURE' || unitStatus === 'FAILED') {
+      if (data.stop_type === 'TEST_FAILURE' || unitStatus === 'FAILED' || unitStatus === 'FAIL') {
         failBanner.style.display = 'flex';
         if (failDesc) failDesc.innerText = data.stop_reason || unitData.details || 'Pre-flight tactical safety suite failed. All subsequent stages aborted.';
       } else {
@@ -5609,16 +5665,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
           zScoreText = `${z >= 0 ? '+' : ''}${z.toFixed(2)}`;
           zScoreColor = z >= 1.645 ? 'var(--pipeline-green)' : (z <= -1.645 ? 'var(--pipeline-red)' : 'var(--pipeline-amber)');
         }
-        const unitData = data.unit_tests_data || {};
-        const unitSec = (unitData && unitData.duration_sec && unitData.duration_sec > 0) ? unitData.duration_sec : 0;
-        const depth = data.depth_data || {};
-        const depthSec = (depth && depth.duration_sec && depth.duration_sec > 0) ? depth.duration_sec : 0;
-        const modeElapsed = (data.mode_elapsed_seconds != null && data.mode_elapsed_seconds > 0)
-          ? data.mode_elapsed_seconds
-          : (m.duration_sec != null && m.duration_sec > 0
-            ? m.duration_sec
-            : (data.matrix_elapsed_seconds != null ? data.matrix_elapsed_seconds : Math.max(0, (data.elapsed_seconds || 0) - unitSec - depthSec)));
-        etaText = (modeElapsed != null && modeElapsed > 0) ? formatDuration(modeElapsed) : '0:00';
+        const snap = TimerStore.getSnapshot(TimerStore.lastRenderedSuiteSec);
+        etaText = formatDuration(snap.modeElapsed);
       } else if (gamesVal > 0 && ['BETTER', 'EQUAL', 'WORSE', 'PASSED', 'PARITY', 'FAILED'].includes(effectiveStatus)) {
         const ws = (m.win_share != null ? m.win_share : (m.var_win_share != null ? m.var_win_share : varWS));
         scoreVal = (ws != null) ? `${ws.toFixed(1)}%` : '--';
@@ -6185,28 +6233,6 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       // Sync and tick unified timers
       TimerStore.sync(data);
 
-      const modeElapsed = TimerStore.staticDurations.modeSec || 0;
-
-      // Header Current Mode Live Rate Chip (Requirement 4)
-      let currentModeLabel = 'Mode';
-      if (runType === 'depth') {
-        currentModeLabel = 'Depth';
-      } else if (data.game_mode) {
-        const rawM = String(data.game_mode).toLowerCase();
-        if (rawM === 'duel') currentModeLabel = 'Duel';
-        else if (rawM === 'standard') currentModeLabel = 'Standard';
-        else if (rawM === 'constrictor') currentModeLabel = 'Constrictor';
-        else if (rawM === 'royale') currentModeLabel = 'Royale';
-        else currentModeLabel = rawM.charAt(0).toUpperCase() + rawM.slice(1);
-      }
-
-      const played = data.total_played || 0;
-      const pace = (isRunning && modeElapsed > 0) ? (played / modeElapsed) : 0;
-      const rateGpm = pace * 60;
-      const rateUnit = (runType === 'depth') ? 'pos/min' : 'games/min';
-      const rateStr = isRunning ? `${rateGpm.toFixed(1)} ${rateUnit}` : (isEmpty ? '--' : `0.0 ${rateUnit}`);
-      setText('headerStatRate', rateStr);
-
       // Shared metrics calculation
       const is4p = data.num_snakes === 4;
       const drawShare = is4p ? 0.25 : 0.5;
@@ -6230,7 +6256,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       updateHistoryTable(data);
 
       // Explicitly trigger render on synchronized data
-      TimerStore.renderAllTimers(data, TimerStore.getSnapshot());
+      TimerStore.renderAllTimers(data, TimerStore.getSnapshot(TimerStore.lastRenderedSuiteSec));
 
     } catch (err) {
       if (err && (err.name === 'AbortError' || err.message === 'The user aborted a request.')) {
@@ -6808,8 +6834,8 @@ def render_html_with_state(template_html: str, data: Optional[Dict[str, Any]] = 
     unit_status = unit_data.get("status", "PASSED" if is_running else ("QUEUED" if is_empty else "PENDING"))
     unit_dur = unit_data.get("duration_sec")
     unit_dur_str = format_duration(float(unit_dur), allow_decimal=True) if unit_dur else ("0:08" if is_running else "--")
-    unit_status_clean = "equal" if unit_status in ("PASSED", "DONE", "PASS") else ("worse" if unit_status == "FAILED" else ("running" if unit_status == "RUNNING" else "queued"))
-    unit_status_text = "EQUAL" if unit_status in ("PASSED", "DONE", "PASS") else ("WORSE" if unit_status == "FAILED" else ("RUNNING" if unit_status == "RUNNING" else "QUEUED"))
+    unit_status_clean = "passed" if unit_status in ("PASSED", "DONE", "PASS") else ("failed" if unit_status in ("FAILED", "FAIL") else ("running" if unit_status == "RUNNING" else "queued"))
+    unit_status_text = "PASS" if unit_status in ("PASSED", "DONE", "PASS") else ("FAIL" if unit_status in ("FAILED", "FAIL") else ("RUNNING" if unit_status == "RUNNING" else "QUEUED"))
     out = out.replace(
         '<div class="stage-segment pending" id="railSegment-unit">\n        <span class="stage-seg-index">1</span>\n        <div class="stage-seg-info">\n          <span class="stage-seg-name">Unit Tests</span>\n          <span class="stage-seg-duration" id="railDuration-unit">--</span>\n        </div>\n        <span class="stage-seg-status matrix-status-queued" id="railStatus-unit">QUEUED</span>\n      </div>',
         f'<div class="stage-segment {unit_status_clean}{unit_active}" id="railSegment-unit">\n        <span class="stage-seg-index">1</span>\n        <div class="stage-seg-info">\n          <span class="stage-seg-name">Unit Tests</span>\n          <span class="stage-seg-duration" id="railDuration-unit">{unit_dur_str}</span>\n        </div>\n        <span class="stage-seg-status matrix-status-{unit_status_clean}" id="railStatus-unit">{unit_status_text}</span>\n      </div>'
@@ -6858,7 +6884,7 @@ def render_html_with_state(template_html: str, data: Optional[Dict[str, Any]] = 
     elif is_aborted:
         if interrupted_stage == "unit":
             unit_status_clean = "failed"
-            unit_status_text = "FAILED"
+            unit_status_text = "FAIL"
             depth_status_clean = "pending"
             depth_status_text = "QUEUED"
             depth_dur_str = "--"
@@ -6869,8 +6895,8 @@ def render_html_with_state(template_html: str, data: Optional[Dict[str, Any]] = 
             pool_rail_status = "QUEUED"
             pool_dur_str = "--"
         elif interrupted_stage == "depth":
-            unit_status_clean = "equal"
-            unit_status_text = "EQUAL"
+            unit_status_clean = "passed"
+            unit_status_text = "PASS"
             depth_status_clean = "worse"
             depth_status_text = "WORSE"
             depth_dur_str = format_duration(float(depth_dur)) if depth_dur else elapsed_str
@@ -6881,8 +6907,8 @@ def render_html_with_state(template_html: str, data: Optional[Dict[str, Any]] = 
             pool_rail_status = "QUEUED"
             pool_dur_str = "--"
         elif interrupted_stage == "self":
-            unit_status_clean = "equal"
-            unit_status_text = "EQUAL"
+            unit_status_clean = "passed"
+            unit_status_text = "PASS"
             depth_status_clean, depth_status_text = py_derive_depth_status(depth_data)
             matrix_rail_class = "worse"
             matrix_rail_status = "WORSE"
@@ -6891,8 +6917,8 @@ def render_html_with_state(template_html: str, data: Optional[Dict[str, Any]] = 
             pool_rail_status = "QUEUED"
             pool_dur_str = "--"
         else:
-            unit_status_clean = "equal"
-            unit_status_text = "EQUAL"
+            unit_status_clean = "passed"
+            unit_status_text = "PASS"
             depth_status_clean, depth_status_text = py_derive_depth_status(depth_data)
             matrix_rail_class, matrix_rail_status = py_derive_matrix_status(matrix_list, rec, data.get("stop_type"))
             if matrix_dur_val:
@@ -6904,8 +6930,8 @@ def render_html_with_state(template_html: str, data: Optional[Dict[str, Any]] = 
             pool_rail_status = "WORSE"
             pool_dur_str = format_duration(float(pool_dur_val)) if pool_dur_val else "--"
     elif is_complete:
-        unit_status_clean = "worse" if unit_status == "FAILED" else "equal"
-        unit_status_text = "WORSE" if unit_status == "FAILED" else "EQUAL"
+        unit_status_clean = "failed" if unit_status in ("FAILED", "FAIL") else "passed"
+        unit_status_text = "FAIL" if unit_status in ("FAILED", "FAIL") else "PASS"
         if depth_dur or (depth_data.get("completed_positions", 0) >= 12):
             depth_status_clean, depth_status_text = py_derive_depth_status(depth_data)
         else:
@@ -7054,6 +7080,9 @@ class DashboardHandler(http.server.BaseHTTPRequestHandler):
         if parsed_path in ("/api/data", "/api/state"):
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
+            self.send_header("Pragma", "no-cache")
+            self.send_header("Expires", "0")
             self.send_header("Access-Control-Allow-Origin", "*")
             self.end_headers()
             if self.state:
@@ -7072,8 +7101,14 @@ class DashboardHandler(http.server.BaseHTTPRequestHandler):
             html_to_send = DASHBOARD_HTML
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
+        self.send_header("Pragma", "no-cache")
+        self.send_header("Expires", "0")
         self.end_headers()
         self.wfile.write(html_to_send.encode("utf-8"))
+
+    def do_HEAD(self):
+        self.do_GET()
 
     def do_POST(self):
         if self.path in ("/api/skip", "/api/cancel", "/api/stop"):
