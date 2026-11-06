@@ -182,7 +182,7 @@ def calculate_eta(
     is_curr_stable = bool(current_played >= effective_min_stable and curr_live_spg is not None)
 
     # Legacy fallback when no history at all and run is not a depth test
-    if not has_any_history and run_type != "depth":
+    if not has_any_history and run_type != "depth" and not include_pool_stage:
         rem = max(0, current_max_games - current_played)
         legacy_eta = (rem * curr_live_spg) if curr_live_spg is not None else None
         return {

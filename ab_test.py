@@ -143,7 +143,7 @@ init_strategies(_baseline_module_name, _variant_module_name)
 # ---------------------------------------------------------------------------
 # Project Configuration Constants
 # ---------------------------------------------------------------------------
-THREADS = 5                 # Fixed simulation worker process count (Updated per user instruction: set to 5)
+THREADS = 8                 # Fixed simulation worker process count
 MIN_GAMES = 30             # Minimum games before evaluating dynamic statistical early stop (rethought from fixed 50)
 MAX_GAMES = 200            # Maximum games to play before hard stop
 CHECK_INTERVAL = 1         # Evaluate statistical confidence dynamically on every completed game (>= MIN_GAMES)
@@ -673,6 +673,21 @@ def _setup_pool_initial_board(
     corners = [(mn, mn), (mn, mx), (mx, mn), (mx, mx)]
     cardinals = [(mn, md), (md, mn), (md, mx), (mx, md)]
 
+    def initial_body(head: Tuple[int, int]) -> List[Dict[str, int]]:
+        center = ((width - 1) // 2, (height - 1) // 2)
+        dx, dy = center[0] - head[0], center[1] - head[1]
+        if abs(dx) >= abs(dy) and dx:
+            step = (1 if dx > 0 else -1, 0)
+        else:
+            step = (0, 1 if dy > 0 else -1)
+        body = [
+            {"x": head[0] + step[0] * offset, "y": head[1] + step[1] * offset}
+            for offset in range(3)
+        ]
+        if any(not (0 <= segment["x"] < width and 0 <= segment["y"] < height) for segment in body):
+            raise ValueError(f"Pool spawn body falls outside the board for head at {head}.")
+        return body
+
     if num_snakes == 4:
         use_corners = ((game_num - 1) // 4) % 2 == 0
         base_spawns = list(corners) if use_corners else list(cardinals)
@@ -693,7 +708,7 @@ def _setup_pool_initial_board(
                 "id": sdef["id"],
                 "name": sdef["name"],
                 "health": 100,
-                "body": [{"x": pt[0], "y": pt[1]}] * 3,
+                "body": initial_body(pt),
                 "head": {"x": pt[0], "y": pt[1]},
                 "length": 3,
             }
@@ -719,7 +734,7 @@ def _setup_pool_initial_board(
                 "id": s_first[0]["id"],
                 "name": s_first[0]["name"],
                 "health": 100,
-                "body": [{"x": s_first[1][0], "y": s_first[1][1]}] * 3,
+                "body": initial_body(s_first[1]),
                 "head": {"x": s_first[1][0], "y": s_first[1][1]},
                 "length": 3,
             },
@@ -727,7 +742,7 @@ def _setup_pool_initial_board(
                 "id": s_second[0]["id"],
                 "name": s_second[0]["name"],
                 "health": 100,
-                "body": [{"x": s_second[1][0], "y": s_second[1][1]}] * 3,
+                "body": initial_body(s_second[1]),
                 "head": {"x": s_second[1][0], "y": s_second[1][1]},
                 "length": 3,
             },
@@ -2495,7 +2510,7 @@ def run_ab_test_engine(
             suite_start_time=t_suite_start,
             run_type="self",
             target=target,
-            pool_enabled=False,
+            pool_enabled=target in ("PARITY", "IMPROVEMENT"),
         )
 
     # ── Step 1: Tactical Unit Tests ──
