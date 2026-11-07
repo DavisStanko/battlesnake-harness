@@ -805,22 +805,22 @@ class TestDashboardSkip(unittest.TestCase):
             {"mode": "standard", "status": "PARITY", "games": 200, "max_games": 200},
         ]
 
-        # In self-play, planned games should include queued pool gate games (4 modes * 50 = 200)
+        # In self-play, planned games include both pool rounds (4 modes * 100 = 400)
         comp_s, plan_s, pct_s = calculate_suite_progress(
             run_type="self",
             matrix_progress=self_matrix,
             is_running=False,
         )
         self.assertEqual(comp_s, 734)
-        self.assertEqual(plan_s, 934)  # 734 self-play + 200 pool
-        self.assertAlmostEqual(pct_s, 78.6, places=1)
+        self.assertEqual(plan_s, 1134)  # 734 self-play + 400 pool
+        self.assertAlmostEqual(pct_s, 64.7, places=1)
 
         # 2. Transition to Pool
         pool_matrix = [
-            {"mode": "constrictor", "status": "running", "games": 0, "max_games": 50},
-            {"mode": "royale", "status": "pending", "games": 0, "max_games": 50},
-            {"mode": "duel", "status": "pending", "games": 0, "max_games": 50},
-            {"mode": "standard", "status": "pending", "games": 0, "max_games": 50},
+            {"mode": "constrictor", "status": "running", "games": 0, "max_games": 100},
+            {"mode": "royale", "status": "pending", "games": 0, "max_games": 100},
+            {"mode": "duel", "status": "pending", "games": 0, "max_games": 100},
+            {"mode": "standard", "status": "pending", "games": 0, "max_games": 100},
         ]
         comp_p0, plan_p0, pct_p0 = calculate_suite_progress(
             run_type="pool",
@@ -830,19 +830,19 @@ class TestDashboardSkip(unittest.TestCase):
             current_played=0,
             is_running=True,
         )
-        # At start of pool, progress must NOT be 0%! It must be 78.6%
+        # At start of pool, progress retains completed self-play within the full suite.
         self.assertEqual(comp_p0, 734)
-        self.assertEqual(plan_p0, 934)
-        self.assertAlmostEqual(pct_p0, 78.6, places=1)
+        self.assertEqual(plan_p0, 1134)
+        self.assertAlmostEqual(pct_p0, 64.7, places=1)
 
-        # 3. Halfway through pool (50 constrictor + 25 royale done = 75 pool games)
+        # 3. Halfway through pool (50 constrictor + 25 royale done = 75 of 400 pool games)
         comp_p1, plan_p1, pct_p1 = calculate_suite_progress(
             run_type="pool",
             matrix_progress=[
-                {"mode": "constrictor", "status": "PASSED", "games": 50, "max_games": 50},
-                {"mode": "royale", "status": "running", "games": 0, "max_games": 50},
-                {"mode": "duel", "status": "pending", "games": 0, "max_games": 50},
-                {"mode": "standard", "status": "pending", "games": 0, "max_games": 50},
+                {"mode": "constrictor", "status": "RUNNING", "games": 50, "max_games": 100},
+                {"mode": "royale", "status": "running", "games": 0, "max_games": 100},
+                {"mode": "duel", "status": "pending", "games": 0, "max_games": 100},
+                {"mode": "standard", "status": "pending", "games": 0, "max_games": 100},
             ],
             self_play_matrix=self_matrix,
             current_mode="royale",
@@ -850,8 +850,8 @@ class TestDashboardSkip(unittest.TestCase):
             is_running=True,
         )
         self.assertEqual(comp_p1, 734 + 75)
-        self.assertEqual(plan_p1, 934)
-        self.assertAlmostEqual(pct_p1, round((809 / 934) * 100.0, 1), places=1)
+        self.assertEqual(plan_p1, 1134)
+        self.assertAlmostEqual(pct_p1, round((809 / 1134) * 100.0, 1), places=1)
 
         # 4. State tracking & suite elapsed time continuity
         import os
@@ -887,8 +887,8 @@ class TestDashboardSkip(unittest.TestCase):
         d_pool_start = self.state.to_dict()
         self.assertGreaterEqual(d_pool_start["suite_elapsed_seconds"], 330.0)
         self.assertEqual(d_pool_start["matrix_duration_sec"], 300.0)
-        self.assertAlmostEqual(d_pool_start["games_progress_percent"], 78.6, places=1)
-        self.assertAlmostEqual(d_pool_start["progress_percent"], 12.3, places=1)
+        self.assertAlmostEqual(d_pool_start["games_progress_percent"], 64.7, places=1)
+        self.assertAlmostEqual(d_pool_start["progress_percent"], 4.1, places=1)
 
     def test_target_and_pool_enabled_in_dashboard_state(self):
         """Test target classification and pool_enabled status tracking."""
@@ -947,4 +947,3 @@ class TestDashboardSkip(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-

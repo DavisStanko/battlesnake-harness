@@ -165,6 +165,8 @@ def calculate_eta(
     unit_tests_data: Optional[dict] = None,
     pool_data: Optional[dict] = None,
     include_pool_stage: bool = False,
+    pool_games_per_mode: int = 50,
+    current_rate_games: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
     Computes FULL SUITE ETA across all remaining stages and modes:
@@ -177,12 +179,13 @@ def calculate_eta(
     has_any_history = bool(timings and len(timings) > 0)
 
     curr_mode_clean = str(current_mode).strip().lower()
+    rate_games = current_played if current_rate_games is None else current_rate_games
     effective_min_stable = 10 if run_type == "pool" else min_stable_games
-    curr_live_spg = (current_mode_elapsed / current_played) if (current_played > 0 and current_mode_elapsed > 0) else None
-    is_curr_stable = bool(current_played >= effective_min_stable and curr_live_spg is not None)
+    curr_live_spg = (current_mode_elapsed / rate_games) if (rate_games > 0 and current_mode_elapsed > 0) else None
+    is_curr_stable = bool(rate_games >= effective_min_stable and curr_live_spg is not None)
 
     # Legacy fallback when no history at all and run is not a depth test
-    if not has_any_history and run_type != "depth" and not include_pool_stage:
+    if not has_any_history and run_type not in ("depth", "pool") and not include_pool_stage:
         rem = max(0, current_max_games - current_played)
         legacy_eta = (rem * curr_live_spg) if curr_live_spg is not None else None
         return {
@@ -267,14 +270,15 @@ def calculate_eta(
             m_name = str(item.get("mode", "")).strip().lower()
             status = str(item.get("status", "PENDING")).strip().upper()
             m_max = item.get("max_games", 200) or 200
-            is_curr = (run_type in ("self", "pool") and (m_name == curr_mode_clean or status == "RUNNING"))
+            is_curr = run_type in ("self", "pool") and m_name == curr_mode_clean
             if is_curr:
                 m_left = max(0, (current_max_games or m_max) - current_played)
             else:
                 if status in ("PASSED", "PARITY", "FAILED", "SKIPPED"):
                     m_left = 0
                 else:
-                    m_left = m_max
+                    games_done = item.get("games") if item.get("games") is not None else (item.get("total_played") or 0)
+                    m_left = max(0, m_max - games_done)
             modes_to_calc.append((m_name, m_left, is_curr, status))
     elif matrix_progress is None or (matrix_progress == [] and run_type not in ("depth", "pool")):
         for m_name in ("constrictor", "royale", "duel", "standard"):
@@ -338,7 +342,7 @@ def calculate_eta(
         for m_name in ("constrictor", "royale", "duel", "standard"):
             pm = p_modes.get(m_name, {})
             p_dec = pm.get("decision")
-            p_max = pm.get("max_games", 20) or 20
+            p_max = pm.get("max_games", pool_games_per_mode * 2) or pool_games_per_mode * 2
             is_curr_pool = (m_name == curr_mode_clean)
             cand_g = pm.get("cand_games", current_played if is_curr_pool else 0)
             if p_dec or cand_g >= p_max:
@@ -348,7 +352,7 @@ def calculate_eta(
             else:
                 p_left = p_max
 
-            spg = (current_mode_elapsed / current_played) if (is_curr_pool and current_played >= 5 and current_mode_elapsed > 0) else (medians_pool.get(m_name) or DEFAULT_POOL_RATES.get(m_name, 12.0))
+            spg = (current_mode_elapsed / rate_games) if (is_curr_pool and rate_games >= 5 and current_mode_elapsed > 0) else (medians_pool.get(m_name) or DEFAULT_POOL_RATES.get(m_name, 12.0))
             m_eta = p_left * spg
             rem_pool_sec += m_eta
             pool_breakdown.append({
@@ -366,7 +370,7 @@ def calculate_eta(
             target_pool_modes = ["constrictor", "royale", "duel", "standard"]
         for m_name in target_pool_modes:
             spg = medians_pool.get(m_name) or DEFAULT_POOL_RATES.get(m_name, 12.0)
-            p_left = 50
+            p_left = pool_games_per_mode * 2
             m_eta = p_left * spg
             rem_pool_sec += m_eta
             pool_breakdown.append({
@@ -380,7 +384,8 @@ def calculate_eta(
 
     # ── Full Suite Total ETA ──
     total_suite_eta = rem_unit_sec + rem_depth_sec + rem_matrix_sec + rem_pool_sec
-    final_eta = round(total_suite_eta, 1) if (total_suite_eta > 0 and (has_valid_rate or rem_depth_sec > 0 or rem_unit_sec > 0 or rem_pool_sec > 0)) else None
+    eta_available = bool(modes_to_calc) or has_valid_rate or rem_depth_sec > 0 or rem_unit_sec > 0 or rem_pool_sec > 0 or include_pool_stage
+    final_eta = round(total_suite_eta, 1) if eta_available else None
 
     # Combined breakdown for callers and UI
     combined_breakdown = []
@@ -704,7 +709,7 @@ def format_left_duration(eta_seconds: Optional[float], default: str = "--") -> s
         s = float(eta_seconds)
     except (ValueError, TypeError):
         return default
-    if s <= 0 or math.isnan(s):
+    if s < 0 or math.isnan(s):
         return default
     return format_duration(s, default=default)
 
@@ -1130,6 +1135,7 @@ def calculate_suite_progress(
     target_games: int = 200,
     is_running: bool = False,
     pool_enabled: bool = True,
+    pool_games_per_mode: int = 50,
 ) -> Tuple[int, int, float]:
     """Calculates cumulative completed games, planned games, and progress percentage
     for the entire A/B validation suite.
@@ -1186,7 +1192,7 @@ def calculate_suite_progress(
             # Pool gate is queued to run after self-play
             # Pool planned games for each active mode in matrix_progress
             active_count = len(matrix_progress) if matrix_progress else 4
-            total_planned += (active_count * 50)
+            total_planned += (active_count * pool_games_per_mode * 2)
 
     pct = calculate_run_progress_percent(total_completed, total_planned)
     return (total_completed, total_planned, pct)
@@ -1718,6 +1724,11 @@ class DashboardState:
         self.self_play_matrix: Optional[List[Dict[str, Any]]] = None
         self.prior_suite_elapsed: Optional[float] = None
         self.pool_start_time: Optional[float] = None
+        self.pool_mode_start_time: Optional[float] = None
+        self.pool_current_mode_games = 0
+        self.pool_current_round_games = 0
+        self.pool_round_label: Optional[str] = None
+        self.pool_games_per_mode = 50
         self.csv_path = ""
         self.recommendation = "PENDING"
         self.skip_requested: bool = False
@@ -1791,6 +1802,7 @@ class DashboardState:
                     raise ValueError("Missing mandatory parameter: 'target'")
                 self.target = str(target_val).strip().upper()
                 self.pool_enabled = bool(payload.get("pool_enabled", new_run_type == "pool"))
+                self.pool_games_per_mode = int(payload.get("pool_games_per_mode", self.pool_games_per_mode))
                 self.game_mode = payload.get("game_mode", "standard")
                 self.num_snakes = payload.get("num_snakes", 4)
                 self.target_win_share = payload.get("target_win_share", 25.0 if self.num_snakes == 4 else 50.0)
@@ -1857,6 +1869,13 @@ class DashboardState:
                     self.suite_start_time = float(explicit_suite)
                 elif self.suite_start_time is None or getattr(self, "_last_desc", None) != new_desc:
                     self.suite_start_time = self.start_time
+                if new_run_type == "pool":
+                    if self.pool_start_time is None:
+                        self.pool_start_time = self.start_time
+                    self.pool_mode_start_time = self.start_time
+                    self.pool_current_mode_games = 0
+                    self.pool_current_round_games = 0
+                    self.pool_round_label = None
                 self._last_desc = new_desc
                 self.end_time = None
                 self.csv_path = ""
@@ -1968,6 +1987,27 @@ class DashboardState:
                     self.start_time = time.time()
                 self.last_game_time = time.time()
                 self.total_played += 1
+                mode = str(payload.get("mode") or self.game_mode).strip().lower()
+                round_label = str(payload.get("round_label") or "")
+                if mode != self.game_mode or (round_label and round_label != self.pool_round_label):
+                    self.game_mode = mode
+                    self.pool_mode_start_time = self.last_game_time
+                    self.pool_current_round_games = 0
+                if round_label:
+                    self.pool_round_label = round_label
+                self.pool_current_round_games += 1
+                self.pool_current_mode_games = max(
+                    self.pool_current_mode_games,
+                    int(payload.get("game_num", 0)),
+                )
+                mode_max_games = int(payload.get("max_games", self.pool_games_per_mode * 2))
+                self.target_games = mode_max_games
+                for item in self.matrix_progress:
+                    if str(item.get("mode", "")).lower() == mode:
+                        item["status"] = "RUNNING"
+                        item["games"] = self.pool_current_mode_games
+                        item["max_games"] = mode_max_games
+                        break
                 c_score = float(payload.get("cand_score", 0.0))
                 b_score = float(payload.get("base_score", 0.0))
                 self.pool_data["cand_score"] += c_score
@@ -2008,7 +2048,10 @@ class DashboardState:
                 cand_games = payload.get("cand_games", games)
                 base_games = payload.get("base_games", games)
                 dec = payload.get("decision", "PARITY")
-                status = "PASSED" if dec == "KEEP" else ("PARITY" if dec == "PARITY" else "FAILED")
+                if payload.get("round_label") == "Primary Pool Gate":
+                    status = "RUNNING"
+                else:
+                    status = "PASSED" if dec == "KEEP" else ("PARITY" if dec == "PARITY" else "FAILED")
                 c_sh = round(float(payload.get("cand_share", 0.0)), 1)
                 b_sh = round(float(payload.get("base_share", 0.0)), 1)
                 d_val = round(float(payload.get("delta", 0.0)), 1)
@@ -2500,7 +2543,11 @@ class DashboardState:
                     ):
                         item_copy["status"] = "RUNNING"
                         item_copy["win_share"] = round(var_ws, 1)
-                        item_copy["games"] = played
+                        item_copy["games"] = (
+                            self.pool_current_mode_games
+                            if getattr(self, "run_type", "self") == "pool"
+                            else played
+                        )
                     live_matrix_progress.append(item_copy)
 
             import math
@@ -2555,19 +2602,32 @@ class DashboardState:
                         matrix_elapsed = max(0.0, suite_elapsed - unit_dur - depth_dur)
                     pool_elapsed = float(self.pool_duration_sec) if getattr(self, "pool_duration_sec", None) is not None else 0.0
 
+                if getattr(self, "run_type", "self") == "pool":
+                    pool_start = getattr(self, "pool_start_time", None) or self.start_time or now
+                    pool_elapsed = max(0.0, now - pool_start)
+                    pool_mode_start = getattr(self, "pool_mode_start_time", None) or self.start_time or now
+                    mode_elapsed = max(0.0, now - pool_mode_start)
+
                 if self.status == "RUNNING" and (self.total_played > 0 or self.active_pid is not None or getattr(self, "run_type", "self") in ("depth", "self", "unit", "pool")):
-                    games_elapsed = max(0.0, (getattr(self, "last_game_time", 0.0) or now) - (self.start_time or now)) if (getattr(self, "last_game_time", 0.0) > (self.start_time or 0.0) and played > 0) else mode_elapsed
+                    games_elapsed = mode_elapsed if getattr(self, "run_type", "self") == "pool" else (
+                        max(0.0, (getattr(self, "last_game_time", 0.0) or now) - (self.start_time or now))
+                        if (getattr(self, "last_game_time", 0.0) > (self.start_time or 0.0) and played > 0)
+                        else mode_elapsed
+                    )
+                    eta_played = self.pool_current_mode_games if getattr(self, "run_type", "self") == "pool" else played
                     eta_info = calculate_eta(
                         matrix_progress=live_matrix_progress if live_matrix_progress else self.matrix_progress,
                         current_mode=self.game_mode,
-                        current_played=played,
+                        current_played=eta_played,
                         current_max_games=self.target_games or self.max_games or 200,
                         current_mode_elapsed=games_elapsed,
+                        current_rate_games=self.pool_current_round_games if getattr(self, "run_type", "self") == "pool" else played,
                         run_type=getattr(self, "run_type", "self"),
                         depth_data=getattr(self, "depth_data", None),
                         unit_tests_data=getattr(self, "unit_tests_data", None),
                         pool_data=getattr(self, "pool_data", None),
                         include_pool_stage=(bool(getattr(self, "pool_enabled", False)) and getattr(self, "run_type", "self") in ("self", "unit", "depth")),
+                        pool_games_per_mode=getattr(self, "pool_games_per_mode", 50),
                     )
                 else:
                     eta_info = {"total_eta_seconds": None, "has_history": False, "is_stable": False, "breakdown": []}
@@ -2579,10 +2639,11 @@ class DashboardState:
                 self_play_matrix=getattr(self, "self_play_matrix", None),
                 depth_data=getattr(self, "depth_data", None),
                 current_mode=self.game_mode,
-                current_played=played,
+                current_played=self.pool_current_mode_games if getattr(self, "run_type", "self") == "pool" else played,
                 target_games=self.target_games or self.max_games or 200,
                 is_running=(self.status == "RUNNING"),
                 pool_enabled=bool(getattr(self, "pool_enabled", False)),
+                pool_games_per_mode=getattr(self, "pool_games_per_mode", 50),
             )
 
             is_finished = (self.status in ("FINISHED", "TEST_FAILURE") or self.stop_type in ("MATRIX_COMPLETE", "PARITY", "KEEP"))
@@ -2636,6 +2697,8 @@ class DashboardState:
                 "skip_requested": self.skip_requested,
                 "active_pid": self.active_pid,
                 "total_played": played,
+                "current_mode_played": self.pool_current_mode_games if getattr(self, "run_type", "self") == "pool" else played,
+                "current_mode_rate_played": self.pool_current_round_games if getattr(self, "run_type", "self") == "pool" else played,
                 "target_games": self.target_games,
                 "min_games": self.min_games,
                 "max_games": self.max_games,
@@ -2702,6 +2765,7 @@ class DashboardState:
                 "experiment_desc": self.experiment_desc,
                 "target": getattr(self, "target", None),
                 "pool_enabled": getattr(self, "pool_enabled", getattr(self, "run_type", "self") == "pool"),
+                "pool_games_per_mode": getattr(self, "pool_games_per_mode", 50),
                 "serving_stats": compute_serving_stats(),
             }
 
@@ -4246,7 +4310,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   function formatLeftDuration(sec, defaultVal = '--') {
     if (sec == null || isNaN(sec)) return defaultVal;
     const s = Number(sec);
-    if (s <= 0) return defaultVal;
+    if (s < 0) return defaultVal;
     return formatDuration(s, false, defaultVal);
   }
 
@@ -4611,7 +4675,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         const playedChanged = (data.total_played !== this.lastSeenPlayed);
         if (this.targetEndSuiteSec == null || playedChanged || modeChanged || !wasRunning) {
           this.lastSeenPlayed = data.total_played;
-          if (data.eta_seconds != null && data.eta_seconds > 0) {
+          if (data.eta_seconds != null && data.eta_seconds >= 0) {
             this.targetEndSuiteSec = clientSuiteSec + Math.round(Number(data.eta_seconds));
           } else {
             this.targetEndSuiteSec = null;
@@ -4765,12 +4829,12 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       setText('headerStatElapsed', elapsedClock);
 
       let leftStr = '--';
-      if (isRunning && snapshot.totalEta != null && snapshot.totalEta > 0) {
+      if (isRunning && snapshot.totalEta != null && snapshot.totalEta >= 0) {
         leftStr = formatEtaMinutes(snapshot.totalEta);
       }
       setText('headerStatLeft', leftStr);
 
-      const played = data.total_played || 0;
+      const played = data.current_mode_rate_played != null ? data.current_mode_rate_played : (data.total_played || 0);
       const pace = (isRunning && snapshot.modeElapsed > 0) ? (played / snapshot.modeElapsed) : 0;
       const rateGpm = pace * 60;
       const rateUnit = (runType === 'depth') ? 'pos/min' : 'games/min';
@@ -6349,11 +6413,12 @@ def render_html_with_state(template_html: str, data: Optional[Dict[str, Any]] = 
     # Header elapsed clock & LEFT ETA (Requirement 1)
     elapsed_str = py_format_seconds(elapsed_sec)
     elapsed_clock_display = "--" if is_empty else (format_duration(elapsed_sec) if (is_running or elapsed_sec > 0) else "0:00")
-    left_display = "--" if is_empty else (format_left_duration(float(eta_sec)) if (is_running and eta_sec and float(eta_sec) > 0) else "--")
+    left_display = "--" if is_empty else (format_left_duration(float(eta_sec)) if (is_running and eta_sec is not None and float(eta_sec) >= 0) else "--")
 
     # Header live rate in games per minute (Requirement 1 unit rule)
     rate_unit = "pos/min" if run_type == "depth" else "games/min"
-    rate_gpm = calculate_rate_gpm(played, mode_elapsed) if is_running else 0.0
+    rate_played = int(data.get("current_mode_rate_played", played) or 0)
+    rate_gpm = calculate_rate_gpm(rate_played, mode_elapsed) if is_running else 0.0
     rate_display = "--" if is_empty else format_rate_gpm(rate_gpm, rate_unit)
 
     # Calculate suite progress across entire run
@@ -6363,9 +6428,10 @@ def render_html_with_state(template_html: str, data: Optional[Dict[str, Any]] = 
         self_play_matrix=data.get("self_play_matrix"),
         depth_data=data.get("depth_data"),
         current_mode=game_mode,
-        current_played=played,
+        current_played=int(data.get("current_mode_played", played) or 0) if run_type == "pool" else played,
         target_games=data.get("target_games") or data.get("max_games") or 200,
         is_running=is_running,
+        pool_games_per_mode=int(data.get("pool_games_per_mode", 50) or 50),
     )
 
     is_finished = (status in ("FINISHED", "TEST_FAILURE") or data.get("stop_type") in ("MATRIX_COMPLETE", "PARITY", "KEEP") or is_complete)
@@ -7303,6 +7369,7 @@ class DashboardClient:
         run_type: str = "self",
         target: Optional[str] = None,
         pool_enabled: bool = False,
+        pool_games_per_mode: int = 50,
     ):
         if not target:
             raise ValueError("Missing mandatory parameter: 'target'")
@@ -7312,6 +7379,7 @@ class DashboardClient:
             "run_type": run_type,
             "target": target,
             "pool_enabled": pool_enabled,
+            "pool_games_per_mode": pool_games_per_mode,
             "strategy_baseline": strategy_baseline,
             "strategy_variant": strategy_variant,
             "min_games": min_games,

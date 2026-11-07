@@ -2511,6 +2511,7 @@ def run_ab_test_engine(
             run_type="self",
             target=target,
             pool_enabled=target in ("PARITY", "IMPROVEMENT"),
+            pool_games_per_mode=pool_games,
         )
 
     # ── Step 1: Tactical Unit Tests ──
@@ -3151,8 +3152,12 @@ def execute_pool_evaluation_round(
                         f"Base: {b_outcome:<4s} ({base_res['turns']:3d}t) | Δ: {d_str}"
                     )
                     if dash_client is not None:
+                        completed_games = len(mode_results)
+                        if round_label == "Fresh-Seed Replication":
+                            completed_games += pool_games
                         dash_client.update_pool_game(
-                            game_num=len(mode_results),
+                            game_num=completed_games,
+                            max_games=pool_games * 2,
                             mode=m_mode,
                             cand_score=cand_res["score"],
                             base_score=base_res["score"],
@@ -3160,6 +3165,7 @@ def execute_pool_evaluation_round(
                             base_won=bool(base_res.get("won", False)),
                             opponents=res["opponents"],
                             turns=max(cand_res.get("turns", 0), base_res.get("turns", 0)),
+                            round_label=round_label,
                         )
         else:
             _pool_worker_init(pool_snakes, variant_module, baseline_module)
@@ -3178,8 +3184,12 @@ def execute_pool_evaluation_round(
                     f"Base: {b_outcome:<4s} ({base_res['turns']:3d}t) | Δ: {d_str}"
                 )
                 if dash_client is not None:
+                    completed_games = len(mode_results)
+                    if round_label == "Fresh-Seed Replication":
+                        completed_games += pool_games
                     dash_client.update_pool_game(
-                        game_num=len(mode_results),
+                        game_num=completed_games,
+                        max_games=pool_games * 2,
                         mode=m_mode,
                         cand_score=cand_res["score"],
                         base_score=base_res["score"],
@@ -3187,6 +3197,7 @@ def execute_pool_evaluation_round(
                         base_won=bool(base_res.get("won", False)),
                         opponents=res["opponents"],
                         turns=max(cand_res.get("turns", 0), base_res.get("turns", 0)),
+                        round_label=round_label,
                     )
 
         mode_results.sort(key=lambda r: r["game_num"])
@@ -3279,12 +3290,13 @@ def execute_pool_evaluation_round(
                 delta=delta,
                 z_score=z_score,
                 decision=decision,
-                games=N,
-                max_games=pool_games,
-                cand_games=N,
-                base_games=N,
+                games=N + (pool_games if round_label == "Fresh-Seed Replication" else 0),
+                max_games=pool_games * 2,
+                cand_games=N + (pool_games if round_label == "Fresh-Seed Replication" else 0),
+                base_games=N + (pool_games if round_label == "Fresh-Seed Replication" else 0),
                 duration_sec=t_mode_elapsed,
                 opponents=mode_opp_list,
+                round_label=round_label,
             )
 
     all_opp_stats: Dict[str, Dict[str, Any]] = {}
@@ -3374,6 +3386,40 @@ def run_pool_stage(
     zoo_adapter.register_pool(pool_snakes)
 
     # 1. Primary Pool Evaluation
+    if dash_client is not None:
+        pool_progress = [
+            {
+                "mode": m["mode"],
+                "name": m["name"],
+                "num_snakes": m["num_snakes"],
+                "status": "PENDING",
+                "games": 0,
+                "max_games": pool_games * 2,
+                "decision": "PENDING",
+            }
+            for m in active_matrix
+        ]
+        first_mode = active_matrix[0] if active_matrix else {}
+        dash_client.init_test(
+            strategy_baseline=baseline_module,
+            strategy_variant=variant_module,
+            min_games=pool_games,
+            max_games=pool_games * 2,
+            check_interval=pool_games,
+            early_stop_high=100.0,
+            early_stop_low=0.0,
+            threads=threads,
+            experiment_desc=desc,
+            game_mode=first_mode.get("mode", "standard"),
+            num_snakes=first_mode.get("num_snakes", 4),
+            target_win_share=first_mode.get("target_share", 25.0),
+            matrix_progress=pool_progress,
+            run_type="pool",
+            target=target,
+            pool_enabled=True,
+            pool_games_per_mode=pool_games,
+        )
+
     print("=" * 80)
     print("             STAGE 4: EXTERNAL POOL EVALUATION GATE")
     print("=" * 80)
