@@ -521,7 +521,6 @@ def compute_serving_stats(
     - moves_timed_out_server_side (and server_timeouts)
     - contention_total
     - fallback_total
-    - truncated_total
     - overrun_total
     - stale_dropped_total
     - contention_wait_total_ms
@@ -538,7 +537,6 @@ def compute_serving_stats(
                 "server_timeouts": 0,
                 "contention_total": 0,
                 "fallback_total": 0,
-                "truncated_total": 0,
                 "overrun_total": 0,
                 "stale_dropped_total": 0,
                 "contention_wait_total_ms": 0.0,
@@ -551,7 +549,6 @@ def compute_serving_stats(
                 "server_timeouts": 0,
                 "contention_total": 0,
                 "fallback_total": 0,
-                "truncated_total": 0,
                 "overrun_total": 0,
                 "stale_dropped_total": 0,
                 "contention_wait_total_ms": 0.0,
@@ -615,7 +612,6 @@ def compute_serving_stats(
                 server_timeouts = int(obj.get("server_timeouts", 0))
                 contention = int(obj.get("contention_count", obj.get("contention", 0)))
                 fallback = int(obj.get("fallback_count", obj.get("fallback", 0)))
-                truncated = int(obj.get("truncated_search_count", obj.get("truncated_total", obj.get("truncated", 0))))
                 overrun = int(obj.get("overrun_count", obj.get("overrun_total", obj.get("overrun", 0))))
                 stale_dropped = int(obj.get("stale_dropped_count", obj.get("stale_dropped_total", obj.get("stale_dropped", 0))))
                 wait_total = float(obj.get("contention_wait_total_ms", 0.0))
@@ -629,7 +625,6 @@ def compute_serving_stats(
                     t["server_timeouts"] += server_timeouts
                     t["contention_total"] += contention
                     t["fallback_total"] += fallback
-                    t["truncated_total"] += truncated
                     t["overrun_total"] += overrun
                     t["stale_dropped_total"] += stale_dropped
                     t["contention_wait_total_ms"] = round(t["contention_wait_total_ms"] + wait_total, 2)
@@ -643,7 +638,6 @@ def compute_serving_stats(
                     w["server_timeouts"] += server_timeouts
                     w["contention_total"] += contention
                     w["fallback_total"] += fallback
-                    w["truncated_total"] += truncated
                     w["overrun_total"] += overrun
                     w["stale_dropped_total"] += stale_dropped
                     w["contention_wait_total_ms"] = round(w["contention_wait_total_ms"] + wait_total, 2)
