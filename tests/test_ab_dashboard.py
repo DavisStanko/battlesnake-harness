@@ -888,7 +888,7 @@ class TestDashboardSkip(unittest.TestCase):
         self.assertGreaterEqual(d_pool_start["suite_elapsed_seconds"], 330.0)
         self.assertEqual(d_pool_start["matrix_duration_sec"], 300.0)
         self.assertAlmostEqual(d_pool_start["games_progress_percent"], 64.7, places=1)
-        self.assertAlmostEqual(d_pool_start["progress_percent"], 4.1, places=1)
+        self.assertAlmostEqual(d_pool_start["progress_percent"], 10.2, places=1)
 
     def test_target_and_pool_enabled_in_dashboard_state(self):
         """Test target classification and pool_enabled status tracking."""
@@ -922,6 +922,33 @@ class TestDashboardSkip(unittest.TestCase):
         self.assertEqual(comp, 50)
         self.assertEqual(plan, 200)  # Exactly 200, no phantom 50 pool games
         self.assertEqual(pct, 25.0)
+
+    def test_pool_enabled_preserved_across_mode_init(self):
+        """Verify that pool_enabled is preserved when switching modes during self-play."""
+        self.state.handle_update({
+            "action": "init",
+            "run_type": "self",
+            "experiment_desc": "Mode transition ETA preservation",
+            "target": "IMPROVEMENT",
+            "game_mode": "constrictor",
+            "pool_enabled": True,
+            "pool_games_per_mode": 50,
+            "pid": os.getpid(),
+        })
+        self.assertTrue(self.state.pool_enabled)
+
+        # Subsequent mode init without explicit pool_enabled retains True
+        self.state.handle_update({
+            "action": "init",
+            "run_type": "self",
+            "experiment_desc": "Mode transition ETA preservation",
+            "target": "IMPROVEMENT",
+            "game_mode": "royale",
+            "pid": os.getpid(),
+        })
+        self.assertTrue(self.state.pool_enabled)
+        d = self.state.to_dict()
+        self.assertTrue(d["pool_enabled"])
 
     def test_dashboard_embedded_javascript_syntax(self):
         """Verify embedded client-side script blocks in DASHBOARD_HTML are syntactically valid."""

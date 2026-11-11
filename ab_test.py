@@ -159,6 +159,7 @@ THRESHOLD_BUG_FIX = 50.0      # Win share threshold (%) required for bug fixes i
 THRESHOLD_4P_IMPROVEMENT = 25.5 # Win share threshold (%) required for general improvements in 4p
 THRESHOLD_4P_BUG_FIX = 25.0     # Win share threshold (%) required for bug fixes in 4p
 DEFAULT_POOL_GAMES = 50       # Default paired games per mode for external pool evaluation (Updated per user instruction: 50)
+DEFAULT_POOL_CONFIG_PATH = str(PROJECT_ROOT / "harness" / "pool_snakes.json")
 MOVE_TIMEOUT_SEC = 0.500   # 500ms official Battlesnake turn time limit
 
 
@@ -1938,6 +1939,7 @@ def _run_single_mode_simulation(
     checkpoint_callback: Optional[Any] = None,
     pool: Optional[mp.pool.Pool] = None,
     suite_start_time: Optional[float] = None,
+    pool_games: int = DEFAULT_POOL_GAMES,
 ) -> Dict[str, Any]:
     if not target:
         raise ValueError("Missing mandatory parameter: 'target'")
@@ -1965,6 +1967,8 @@ def _run_single_mode_simulation(
         target=target,
         matrix_progress=matrix_progress,
         suite_start_time=suite_start_time,
+        pool_enabled=target in ("PARITY", "IMPROVEMENT"),
+        pool_games_per_mode=pool_games,
     )
 
     if resume_mode_state and resume_mode_state.get("mode") == mode and resume_mode_state.get("total_played", 0) > 0:
@@ -2362,23 +2366,6 @@ def parse_args() -> argparse.Namespace:
         help=f"Module name or file path for variant snake strategy (default: {DEFAULT_VARIANT_MODULE})",
     )
     parser.add_argument(
-        "--skip-smoke",
-        action="store_true",
-        help="Skip the pre-flight official Battlesnake CLI binary smoke test",
-    )
-    parser.add_argument(
-        "--pool",
-        type=str,
-        default=None,
-        help="Path to pool config JSON file (list of {slug, url} for zoo snakes served through the adapter module)",
-    )
-    parser.add_argument(
-        "--pool-games",
-        type=int,
-        default=DEFAULT_POOL_GAMES,
-        help="Number of paired games per mode to evaluate against the pool",
-    )
-    parser.add_argument(
         "--dashboard-port",
         type=int,
         default=DASHBOARD_PORT,
@@ -2771,6 +2758,7 @@ def run_ab_test_engine(
                     checkpoint_callback=_checkpoint_callback,
                     pool=shared_pool,
                     suite_start_time=t_suite_start,
+                    pool_games=pool_games,
                 )
 
                 # Record this mode as completed in checkpoint
@@ -2936,7 +2924,7 @@ def run_ab_test_engine(
         print(f"      Target '{target}' mandates proceeding to Stage 4 External Pool Gate.")
         print("=" * 80 + "\n")
 
-        pool_config_file = pool if pool is not None else str(PROJECT_ROOT / "harness" / "pool_snakes.json")
+        pool_config_file = pool if pool is not None else DEFAULT_POOL_CONFIG_PATH
         try:
             pool_stage_res = run_pool_stage(
                 pool_config_path=pool_config_file,
@@ -3730,11 +3718,8 @@ def main():
         modes=args.modes,
         baseline_module=args.baseline_module,
         variant_module=args.variant_module,
-        skip_smoke=args.skip_smoke,
         resume=args.resume,
         dashboard_port=args.dashboard_port,
-        pool=args.pool,
-        pool_games=args.pool_games,
         target=args.target,
     )
 

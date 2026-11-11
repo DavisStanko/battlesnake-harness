@@ -1647,7 +1647,12 @@ class DashboardState:
                 if not target_val:
                     raise ValueError("Missing mandatory parameter: 'target'")
                 self.target = str(target_val).strip().upper()
-                self.pool_enabled = bool(payload.get("pool_enabled", new_run_type == "pool"))
+                if "pool_enabled" in payload:
+                    self.pool_enabled = bool(payload["pool_enabled"])
+                elif is_same_experiment and getattr(self, "pool_enabled", None) is not None:
+                    self.pool_enabled = bool(self.pool_enabled)
+                else:
+                    self.pool_enabled = bool(new_run_type == "pool")
                 self.pool_games_per_mode = int(payload.get("pool_games_per_mode", self.pool_games_per_mode))
                 self.game_mode = payload.get("game_mode", "standard")
                 self.num_snakes = payload.get("num_snakes", 4)
