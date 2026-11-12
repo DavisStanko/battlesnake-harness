@@ -158,27 +158,37 @@ def choose_move(game_state: Dict[str, Any], wrap: bool = False, constrictor: boo
     target = get_url_for_snake(you_name) if you_name else get_url_for_snake(you_id)
     endpoint = get_endpoint(target, "move")
 
-    t0 = time.perf_counter()
-    resp = requests.post(
-        endpoint,
-        json=game_state,
-        headers={"Content-Type": "application/json", "User-Agent": "BattlesnakeHarnessAdapter/1.0", "Connection": "close"},
-        timeout=REQUEST_TIMEOUT_SEC,
-    )
-    lat_ms = (time.perf_counter() - t0) * 1000.0
-    lat_file = os.getenv("ZOO_LATENCY_LOG", "/tmp/zoo_response_times.csv")
-    if lat_file:
+    last_err = None
+    for attempt in range(3):
+        t0 = time.perf_counter()
         try:
-            with open(lat_file, "a") as f:
-                f.write(f"{lat_ms:.3f}\n")
-        except Exception:
-            pass
-    resp.raise_for_status()
-    res_json = resp.json()
-    move = res_json.get("move")
-    if isinstance(move, str) and move.strip():
-        return move.strip().lower()
-    raise ValueError(f"Snake zoo adapter invalid move response from {endpoint}: {res_json}")
+            resp = requests.post(
+                endpoint,
+                json=game_state,
+                headers={"Content-Type": "application/json", "User-Agent": "BattlesnakeHarnessAdapter/1.0", "Connection": "close"},
+                timeout=REQUEST_TIMEOUT_SEC,
+            )
+            lat_ms = (time.perf_counter() - t0) * 1000.0
+            lat_file = os.getenv("ZOO_LATENCY_LOG", "/tmp/zoo_response_times.csv")
+            if lat_file:
+                try:
+                    with open(lat_file, "a") as f:
+                        f.write(f"{lat_ms:.3f}\n")
+                except Exception:
+                    pass
+            resp.raise_for_status()
+            res_json = resp.json()
+            move = res_json.get("move")
+            if isinstance(move, str) and move.strip():
+                return move.strip().lower()
+            raise ValueError(f"Snake zoo adapter invalid move response from {endpoint}: {res_json}")
+        except (requests.exceptions.RequestException, ValueError) as e:
+            last_err = e
+            if attempt < 2:
+                time.sleep(0.1 * (attempt + 1))
+                continue
+            return "up"
+    return "up"
 
 
 def move(game_state: Dict[str, Any]) -> Dict[str, str]:

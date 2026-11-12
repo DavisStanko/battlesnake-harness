@@ -2270,17 +2270,17 @@ def run_ab_test_engine(
         depth_ok = depth_results.get("overall", {}).get("passed", True)
     else:
         print("[2/3] Executing Stage 2 Fixed-Position Depth Benchmark Suite...")
-        print("      Testing 12 standard position fixtures (450ms, 5 interleaved repeats per side)...")
         from harness.depth_test import run_depth_test, format_depth_markdown_table, DEFAULT_FIXTURES_DIR
         depth_budget_sec = getattr(_strategy_baseline, "TIME_BUDGET_SEC", 0.450)
         depth_time_ms = int(depth_budget_sec * 1000)
+        print(f"      Testing {len(active_matrix) * 3} standard position fixtures ({depth_time_ms}ms, 5 interleaved repeats per side)...")
         depth_ok, depth_results = run_depth_test(
             baseline_strat=_baseline_module_name,
             variant_strat=_variant_module_name,
             time_ms=depth_time_ms,
             repeats=5,
             fixtures_dir=DEFAULT_FIXTURES_DIR,
-            modes=["standard", "constrictor", "royale", "duel"],
+            modes=[m["mode"] for m in active_matrix],
             turns=[25, 50, 75],
             dashboard_port=dashboard_port,
             enable_dashboard=(dash_client is not None),
