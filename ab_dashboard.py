@@ -172,8 +172,8 @@ def calculate_eta(
     Computes FULL SUITE ETA across all remaining stages and modes:
     1. Stage 1 (Unit Tests): ~5s if running/pending, 0s if passed.
     2. Stage 2 (Depth Benchmark): remaining fixtures * spp (~23s if pending, 0s if completed).
-    3. Stage 3 (Self-Play Matrix): remaining games * mode rate across all queued matrix modes.
-    4. Stage 4 (Zoo Pool Gate): remaining games across pool modes if active pool run or queued.
+    3. Stage 3 (Zoo Pool Gate): remaining games across pool modes if active pool run or queued.
+    4. Stage 4 (Self-Play Matrix): remaining games * mode rate across all queued matrix modes.
     """
     timings = mode_timings if mode_timings is not None else load_mode_timings(timings_path)
     has_any_history = bool(timings and len(timings) > 0)
@@ -398,8 +398,8 @@ def calculate_eta(
             "rate_source": "live" if (run_type == "depth" and completed_pos >= 2 and current_mode_elapsed > 0) else "budget",
             "eta_seconds": round(rem_depth_sec, 1),
         })
-    combined_breakdown.extend(matrix_breakdown)
     combined_breakdown.extend(pool_breakdown)
+    combined_breakdown.extend(matrix_breakdown)
 
     return {
         "total_eta_seconds": final_eta,
@@ -409,8 +409,8 @@ def calculate_eta(
         "stage_etas": {
             "unit": round(rem_unit_sec, 1),
             "depth": round(rem_depth_sec, 1),
-            "self": round(rem_matrix_sec, 1),
             "pool": round(rem_pool_sec, 1),
+            "self": round(rem_matrix_sec, 1),
         },
     }
 
@@ -732,12 +732,10 @@ def determine_interrupted_stage(data: Dict[str, Any]) -> str:
     if not depth_data.get("completed_positions") or depth_data.get("completed_positions", 0) < 12:
         return "depth"
 
-    matrix = data.get("matrix_progress") or data.get("self_play_matrix") or []
-    matrix_played = sum(int(m.get("games") if m.get("games") is not None else (m.get("total_played") or 0)) for m in matrix)
-    matrix_max = sum(int(m.get("max_games") or 200) for m in matrix) or 800
-    if matrix_played < matrix_max:
-        return "self"
-    return "pool"
+    pool_data = data.get("pool_data")
+    if not pool_data:
+        return "pool"
+    return "self"
 
 
 def format_compact_nps(val: Optional[float]) -> str:
@@ -3916,22 +3914,22 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         <span class="stage-seg-status matrix-status-queued" id="railStatus-depth">QUEUED</span>
       </div>
 
-      <div class="stage-segment active pending" id="railSegment-self">
-        <span class="stage-seg-index">3</span>
-        <div class="stage-seg-info">
-          <span class="stage-seg-name">Self-Play Matrix</span>
-          <span class="stage-seg-duration" id="railDuration-self">--</span>
-        </div>
-        <span class="stage-seg-status matrix-status-queued" id="railStatus-self">QUEUED</span>
-      </div>
-
       <div class="stage-segment pending" id="railSegment-pool">
-        <span class="stage-seg-index">4</span>
+        <span class="stage-seg-index">3</span>
         <div class="stage-seg-info">
           <span class="stage-seg-name">Zoo Pool Gate</span>
           <span class="stage-seg-duration" id="railDuration-pool">--</span>
         </div>
         <span class="stage-seg-status matrix-status-queued" id="railStatus-pool">QUEUED</span>
+      </div>
+
+      <div class="stage-segment active pending" id="railSegment-self">
+        <span class="stage-seg-index">4</span>
+        <div class="stage-seg-info">
+          <span class="stage-seg-name">Self-Play Matrix</span>
+          <span class="stage-seg-duration" id="railDuration-self">--</span>
+        </div>
+        <span class="stage-seg-status matrix-status-queued" id="railStatus-self">QUEUED</span>
       </div>
     </div>
 
@@ -4016,42 +4014,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         </div>
       </div>
 
-      <!-- 3. Self-Play Matrix Detail (Requirement 3: centerpiece table) -->
-      <div class="stage-panel-content" id="panel-self" style="display: block;">
-        <div class="stage-panel" id="matrixCard">
-          <div class="panel-header" id="matrixPanelHeader">
-            <div class="panel-header-title">
-              <span class="panel-header-icon">🏁</span>
-              <span>Self-Play Multi-Mode Matrix</span>
-            </div>
-          </div>
-
-          <div class="stage-panel-body">
-            <div id="matrixEmptyWrap" style="display: none; text-align: center; color: var(--pipeline-text-muted); padding: 2.5rem; font-size: 0.95rem;">No data.</div>
-            <div id="matrixAbortedWrap" style="display: none; text-align: center; color: var(--pipeline-amber); padding: 2.5rem; font-size: 0.95rem; font-family: 'JetBrains Mono', monospace;"></div>
-            <div id="matrixTableWrap">
-              <table class="data-table live-matrix-table" id="matrixTable">
-                <thead>
-                  <tr>
-                    <th class="th-left">Mode</th>
-                    <th class="th-right">Games</th>
-                    <th class="th-right">Win Share</th>
-                    <th class="th-right">Δ (Delta)</th>
-                    <th class="th-right">Z-Score</th>
-                    <th class="th-right">Time</th>
-                    <th class="th-right">Status</th>
-                  </tr>
-                </thead>
-                <tbody id="matrixTableBody">
-                  <!-- Dynamically populated rows for Constrictor, Royale, Duel, Standard -->
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- 4. Zoo Pool Gate Detail -->
+      <!-- 3. Zoo Pool Gate Detail -->
       <div class="stage-panel-content" id="panel-pool" style="display: none;">
         <div class="stage-panel" id="poolCard">
           <div class="panel-header" id="poolPanelHeader">
@@ -4079,6 +4042,41 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                 </thead>
                 <tbody id="poolModesTableBody">
                   <!-- Dynamically populated rows for Pool Modes -->
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 4. Self-Play Matrix Detail (Requirement 3: centerpiece table) -->
+      <div class="stage-panel-content" id="panel-self" style="display: block;">
+        <div class="stage-panel" id="matrixCard">
+          <div class="panel-header" id="matrixPanelHeader">
+            <div class="panel-header-title">
+              <span class="panel-header-icon">🏁</span>
+              <span>Self-Play Multi-Mode Matrix</span>
+            </div>
+          </div>
+
+          <div class="stage-panel-body">
+            <div id="matrixEmptyWrap" style="display: none; text-align: center; color: var(--pipeline-text-muted); padding: 2.5rem; font-size: 0.95rem;">No data.</div>
+            <div id="matrixAbortedWrap" style="display: none; text-align: center; color: var(--pipeline-amber); padding: 2.5rem; font-size: 0.95rem; font-family: 'JetBrains Mono', monospace;"></div>
+            <div id="matrixTableWrap">
+              <table class="data-table live-matrix-table" id="matrixTable">
+                <thead>
+                  <tr>
+                    <th class="th-left">Mode</th>
+                    <th class="th-right">Games</th>
+                    <th class="th-right">Win Share</th>
+                    <th class="th-right">Δ (Delta)</th>
+                    <th class="th-right">Z-Score</th>
+                    <th class="th-right">Time</th>
+                    <th class="th-right">Status</th>
+                  </tr>
+                </thead>
+                <tbody id="matrixTableBody">
+                  <!-- Dynamically populated rows for Constrictor, Royale, Duel, Standard -->
                 </tbody>
               </table>
             </div>
@@ -5431,22 +5429,22 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       if (unitStatus === 'RUNNING' || unitStatus === 'QUEUED') {
         depthStatus = 'QUEUED';
         depthDur = '--';
-        selfStatus = 'QUEUED';
-        selfDur = '--';
         poolStatus = 'QUEUED';
         poolDur = '--';
+        selfStatus = 'QUEUED';
+        selfDur = '--';
       } else if (depthStatus === 'RUNNING') {
+        poolStatus = 'QUEUED';
+        poolDur = '--';
         selfStatus = 'QUEUED';
         selfDur = '--';
-        poolStatus = 'QUEUED';
-        poolDur = '--';
-      } else if (selfStatus === 'RUNNING') {
-        poolStatus = 'QUEUED';
-        poolDur = '--';
+      } else if (poolStatus === 'RUNNING') {
+        selfStatus = 'QUEUED';
+        selfDur = '--';
       }
       setRailSeg('depth', depthStatus, depthDur);
-      setRailSeg('self', selfStatus, selfDur);
       setRailSeg('pool', poolStatus, poolDur);
+      setRailSeg('self', selfStatus, selfDur);
     }
 
     // Update Stage Card Bodies across all 4 stages
@@ -6887,12 +6885,12 @@ def render_html_with_state(template_html: str, data: Optional[Dict[str, Any]] = 
         f'<div class="stage-segment {depth_status_clean}{depth_active}" id="railSegment-depth">\n        <span class="stage-seg-index">2</span>\n        <div class="stage-seg-info">\n          <span class="stage-seg-name">Depth Benchmark</span>\n          <span class="stage-seg-duration" id="railDuration-depth">{depth_dur_str}</span>\n        </div>\n        <span class="stage-seg-status matrix-status-{depth_status_clean}" id="railStatus-depth">{depth_status_text}</span>\n      </div>'
     )
     out = out.replace(
-        '<div class="stage-segment active pending" id="railSegment-self">\n        <span class="stage-seg-index">3</span>\n        <div class="stage-seg-info">\n          <span class="stage-seg-name">Self-Play Matrix</span>\n          <span class="stage-seg-duration" id="railDuration-self">--</span>\n        </div>\n        <span class="stage-seg-status matrix-status-queued" id="railStatus-self">QUEUED</span>\n      </div>',
-        f'<div class="stage-segment {matrix_rail_class}{matrix_active}" id="railSegment-self">\n        <span class="stage-seg-index">3</span>\n        <div class="stage-seg-info">\n          <span class="stage-seg-name">Self-Play Matrix</span>\n          <span class="stage-seg-duration" id="railDuration-self">{matrix_dur_str}</span>\n        </div>\n        <span class="stage-seg-status matrix-status-{matrix_rail_status.lower()}" id="railStatus-self">{matrix_rail_status}</span>\n      </div>'
+        '<div class="stage-segment pending" id="railSegment-pool">\n        <span class="stage-seg-index">3</span>\n        <div class="stage-seg-info">\n          <span class="stage-seg-name">Zoo Pool Gate</span>\n          <span class="stage-seg-duration" id="railDuration-pool">--</span>\n        </div>\n        <span class="stage-seg-status matrix-status-queued" id="railStatus-pool">QUEUED</span>\n      </div>',
+        f'<div class="stage-segment {pool_rail_class}{pool_active}" id="railSegment-pool">\n        <span class="stage-seg-index">3</span>\n        <div class="stage-seg-info">\n          <span class="stage-seg-name">Zoo Pool Gate</span>\n          <span class="stage-seg-duration" id="railDuration-pool">{pool_dur_str}</span>\n        </div>\n        <span class="stage-seg-status matrix-status-{pool_rail_status.lower().replace(" ", "-")}" id="railStatus-pool">{pool_rail_status}</span>\n      </div>'
     )
     out = out.replace(
-        '<div class="stage-segment pending" id="railSegment-pool">\n        <span class="stage-seg-index">4</span>\n        <div class="stage-seg-info">\n          <span class="stage-seg-name">Zoo Pool Gate</span>\n          <span class="stage-seg-duration" id="railDuration-pool">--</span>\n        </div>\n        <span class="stage-seg-status matrix-status-queued" id="railStatus-pool">QUEUED</span>\n      </div>',
-        f'<div class="stage-segment {pool_rail_class}{pool_active}" id="railSegment-pool">\n        <span class="stage-seg-index">4</span>\n        <div class="stage-seg-info">\n          <span class="stage-seg-name">Zoo Pool Gate</span>\n          <span class="stage-seg-duration" id="railDuration-pool">{pool_dur_str}</span>\n        </div>\n        <span class="stage-seg-status matrix-status-{pool_rail_status.lower().replace(" ", "-")}" id="railStatus-pool">{pool_rail_status}</span>\n      </div>'
+        '<div class="stage-segment active pending" id="railSegment-self">\n        <span class="stage-seg-index">4</span>\n        <div class="stage-seg-info">\n          <span class="stage-seg-name">Self-Play Matrix</span>\n          <span class="stage-seg-duration" id="railDuration-self">--</span>\n        </div>\n        <span class="stage-seg-status matrix-status-queued" id="railStatus-self">QUEUED</span>\n      </div>',
+        f'<div class="stage-segment {matrix_rail_class}{matrix_active}" id="railSegment-self">\n        <span class="stage-seg-index">4</span>\n        <div class="stage-seg-info">\n          <span class="stage-seg-name">Self-Play Matrix</span>\n          <span class="stage-seg-duration" id="railDuration-self">{matrix_dur_str}</span>\n        </div>\n        <span class="stage-seg-status matrix-status-{matrix_rail_status.lower()}" id="railStatus-self">{matrix_rail_status}</span>\n      </div>'
     )
 
     depth_rows_html = render_depth_mode_summary_rows(depth_data)

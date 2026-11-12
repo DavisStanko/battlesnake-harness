@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """
-test_pool_gate_enforcement.py — Tests enforcing the pool evaluation gate for PARITY / IMPROVEMENT.
+test_pool_gate_enforcement.py — Tests enforcing the 4-stage pipeline:
+Unit Tests -> Depth Benchmark -> Zoo Pool Gate (Stage 3) -> Self-Play Matrix (Stage 4).
 
 Verifies:
-1. A PARITY experiment whose matrix returns PARITY produces no final/accepted state
-   and no completed history record until pool data exists (and fails loudly if pool cannot run).
-2. A matrix REVERT rejects immediately without pool.
-3. A Rule 3 BUG FIX still completes without pool.
+1. Stage 3 Pool Gate fails loudly if pool cannot run when target requires pool.
+2. Stage 3 Pool Gate REVERT immediately rejects the candidate without running self-play.
+3. Stage 3 Pool Gate PASS proceeds to Stage 4 Self-Play, recording both pool and self-play data.
+4. For EVAL_IMPROVEMENT, self-play parity results in REVERT (improvement not proven),
+   while self-play KEEP results in KEEP acceptance.
+5. A Rule 3 BUG FIX completes without pool.
 """
 
 import json
@@ -34,40 +37,16 @@ class TestPoolGateEnforcement(unittest.TestCase):
     @patch("harness.depth_test.run_depth_test", return_value=(True, {"overall": {"passed": True}}))
     @patch("ab_test.print_matrix_summary")
     @patch("ab_test.append_results_ledger")
-    def test_parity_matrix_parity_fails_loudly_if_pool_cannot_run(
+    def test_parity_fails_loudly_if_pool_cannot_run(
         self, mock_ledger, mock_summary, mock_depth, mock_unit, mock_dash_fn
     ):
-        """A PARITY target whose matrix returns PARITY must fail loudly without pool config, writing no completed history."""
+        """A PARITY target must fail loudly in Stage 3 if pool config is missing, writing no completed history."""
         mock_dash = MagicMock()
         mock_dash_fn.return_value = mock_dash
 
-        parity_result = {
-            "mode": "standard",
-            "name": "Standard 4P",
-            "num_snakes": 4,
-            "target_share": 25.0,
-            "total_played": 200,
-            "var_win_share": 25.0,
-            "var_avg_depth": 5.0,
-            "base_avg_depth": 5.0,
-            "z_score": 0.0,
-            "se_pct": 3.0,
-            "results": {
-                STRATEGY_BASELINE: {"wins": 150, "losses": 50, "draws": 0},
-                STRATEGY_VARIANT: {"wins": 50, "losses": 150, "draws": 0},
-            },
-            "snakes_stats": {},
-            "stop_type": "MAXIMUM_REACHED",
-            "stop_reason": "Parity confirmed",
-            "passed": True,
-            "decision": "PARITY",
-            "duration_sec": 1.0,
-            "csv_path": "fake.csv",
-        }
-
-        # Point PROJECT_ROOT to empty temp dir with NO pool_snakes.json
+        # Point PROJECT_ROOT and DEFAULT_POOL_CONFIG_PATH to empty temp dir with NO pool_snakes.json
         with patch("ab_test.PROJECT_ROOT", self.temp_dir):
-            with patch("ab_test._run_single_mode_simulation", return_value=parity_result):
+            with patch("ab_test.DEFAULT_POOL_CONFIG_PATH", self.temp_dir / "nonexistent_pool.json"):
                 with self.assertRaises(RuntimeError) as ctx:
                     run_ab_test_engine(
                         desc="Refactor test",
@@ -90,12 +69,66 @@ class TestPoolGateEnforcement(unittest.TestCase):
     @patch("ab_test.print_matrix_summary")
     @patch("ab_test.append_results_ledger")
     @patch("ab_test.run_pool_stage")
-    def test_parity_matrix_parity_proceeds_to_pool_and_records_pool_data(
-        self, mock_pool_stage, mock_ledger, mock_summary, mock_depth, mock_unit, mock_dash_fn
+    @patch("ab_test._run_single_mode_simulation")
+    def test_pool_revert_rejects_without_self_play(
+        self, mock_sim, mock_pool_stage, mock_ledger, mock_summary, mock_depth, mock_unit, mock_dash_fn
     ):
-        """A PARITY target whose matrix returns PARITY proceeds to pool, producing final history only with pool data."""
+        """A Stage 3 pool REVERT rejects immediately without running self-play."""
         mock_dash = MagicMock()
         mock_dash_fn.return_value = mock_dash
+
+        mock_pool_stage.return_value = {
+            "success": False,
+            "decision": "REVERT",
+            "stop_type": "POOL_FAILED",
+            "stop_reason": "External pool evaluation confirmed regression in 1 of 1 mode(s).",
+            "pool_data": [{"mode": "standard", "games": 50, "delta": -4.0, "z_score": -2.1, "decision": "REVERT"}],
+            "all_games": [{"game_num": 1}],
+            "opponents": [],
+            "replicated": False,
+        }
+
+        with patch("ab_test.PROJECT_ROOT", self.temp_dir):
+            run_ab_test_engine(
+                desc="Regressed candidate",
+                modes="standard",
+                target="PARITY",
+                skip_smoke=True,
+            )
+
+        mock_pool_stage.assert_called_once()
+        mock_sim.assert_not_called()
+
+        history_file = self.temp_dir / "ab_results" / "ab_history.json"
+        self.assertTrue(history_file.exists())
+        records = json.loads(history_file.read_text())
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["recommendation"], "REVERT")
+        self.assertEqual(records[0]["stop_type"], "POOL_FAILED")
+
+    @patch("ab_test.ensure_dashboard_running")
+    @patch("tests.test_strategy.run_variant_unit_tests", return_value=(True, "All passed"))
+    @patch("harness.depth_test.run_depth_test", return_value=(True, {"overall": {"passed": True}}))
+    @patch("ab_test.print_matrix_summary")
+    @patch("ab_test.append_results_ledger")
+    @patch("ab_test.run_pool_stage")
+    def test_parity_pool_pass_proceeds_to_self_play_and_records_pool_data(
+        self, mock_pool_stage, mock_ledger, mock_summary, mock_depth, mock_unit, mock_dash_fn
+    ):
+        """A PARITY target whose pool passes proceeds to self-play, producing final history with both pool and matrix data."""
+        mock_dash = MagicMock()
+        mock_dash_fn.return_value = mock_dash
+
+        mock_pool_stage.return_value = {
+            "success": True,
+            "decision": "PARITY",
+            "stop_type": "POOL_COMPLETE",
+            "stop_reason": "Passed Stage 3 external pool gate with zero regressions.",
+            "pool_data": [{"mode": "standard", "games": 50, "delta": 0.0, "z_score": 0.0, "decision": "PARITY"}],
+            "all_games": [{"game_num": 1}],
+            "opponents": [],
+            "replicated": False,
+        }
 
         parity_result = {
             "mode": "standard",
@@ -121,17 +154,6 @@ class TestPoolGateEnforcement(unittest.TestCase):
             "csv_path": "fake.csv",
         }
 
-        mock_pool_stage.return_value = {
-            "success": True,
-            "decision": "PARITY",
-            "stop_type": "POOL_COMPLETE",
-            "stop_reason": "Passed pool gate and replication",
-            "pool_data": [{"mode": "standard", "games": 50, "delta": 0.0, "z_score": 0.0, "decision": "PARITY"}],
-            "all_games": [{"game_num": 1}],
-            "opponents": [],
-            "replicated": True,
-        }
-
         with patch("ab_test.PROJECT_ROOT", self.temp_dir):
             with patch("ab_test._run_single_mode_simulation", return_value=parity_result):
                 run_ab_test_engine(
@@ -148,7 +170,7 @@ class TestPoolGateEnforcement(unittest.TestCase):
         records = json.loads(history_file.read_text())
         self.assertEqual(len(records), 1)
         self.assertIsNotNone(records[0].get("pool_data"))
-        self.assertEqual(records[0]["stop_type"], "POOL_COMPLETE")
+        self.assertEqual(records[0]["stop_type"], "MATRIX_COMPLETE")
         self.assertEqual(records[0]["recommendation"], "PARITY")
 
     @patch("ab_test.ensure_dashboard_running")
@@ -157,54 +179,81 @@ class TestPoolGateEnforcement(unittest.TestCase):
     @patch("ab_test.print_matrix_summary")
     @patch("ab_test.append_results_ledger")
     @patch("ab_test.run_pool_stage")
-    def test_matrix_revert_rejects_without_pool(
+    def test_eval_improvement_requires_self_play_improvement(
         self, mock_pool_stage, mock_ledger, mock_summary, mock_depth, mock_unit, mock_dash_fn
     ):
-        """A matrix REVERT rejects immediately without calling pool."""
+        """EVAL_IMPROVEMENT reverts if self-play only reaches parity, and accepts if self-play achieves KEEP."""
         mock_dash = MagicMock()
         mock_dash_fn.return_value = mock_dash
 
-        revert_result = {
+        mock_pool_stage.return_value = {
+            "success": True,
+            "decision": "PARITY",
+            "stop_type": "POOL_COMPLETE",
+            "stop_reason": "Passed Stage 3 external pool gate.",
+            "pool_data": [{"mode": "standard", "games": 50, "delta": 0.0, "z_score": 0.0, "decision": "PARITY"}],
+            "all_games": [{"game_num": 1}],
+            "opponents": [],
+            "replicated": False,
+        }
+
+        parity_result = {
             "mode": "standard",
             "name": "Standard 4P",
             "num_snakes": 4,
             "target_share": 25.0,
             "total_played": 200,
-            "var_win_share": 18.0,
+            "var_win_share": 25.0,
             "var_avg_depth": 5.0,
             "base_avg_depth": 5.0,
-            "z_score": -2.3,
+            "z_score": 0.0,
             "se_pct": 3.0,
             "results": {
-                STRATEGY_BASELINE: {"wins": 164, "losses": 36, "draws": 0},
-                STRATEGY_VARIANT: {"wins": 36, "losses": 164, "draws": 0},
+                STRATEGY_BASELINE: {"wins": 150, "losses": 50, "draws": 0},
+                STRATEGY_VARIANT: {"wins": 50, "losses": 150, "draws": 0},
             },
             "snakes_stats": {},
-            "stop_type": "EARLY_STOP_LOW",
-            "stop_reason": "Regression detected",
-            "passed": False,
-            "decision": "REVERT",
+            "stop_type": "MAXIMUM_REACHED",
+            "stop_reason": "Parity confirmed",
+            "passed": True,
+            "decision": "PARITY",
             "duration_sec": 1.0,
             "csv_path": "fake.csv",
         }
 
+        # Case 1: All modes parity -> REVERT
         with patch("ab_test.PROJECT_ROOT", self.temp_dir):
-            with patch("ab_test._run_single_mode_simulation", return_value=revert_result):
+            with patch("ab_test._run_single_mode_simulation", return_value=parity_result):
                 run_ab_test_engine(
-                    desc="Regressed candidate",
+                    desc="Eval improvement candidate",
                     modes="standard",
-                    target="PARITY",
+                    target="EVAL_IMPROVEMENT",
                     skip_smoke=True,
                 )
 
-        mock_pool_stage.assert_not_called()
-
         history_file = self.temp_dir / "ab_results" / "ab_history.json"
-        self.assertTrue(history_file.exists())
         records = json.loads(history_file.read_text())
-        self.assertEqual(len(records), 1)
-        self.assertEqual(records[0]["recommendation"], "REVERT")
-        self.assertEqual(records[0]["stop_type"], "MATRIX_FAILED")
+        self.assertEqual(records[-1]["recommendation"], "REVERT")
+        self.assertEqual(records[-1]["stop_type"], "MATRIX_PARITY_FAILED_TARGET")
+
+        # Case 2: At least 1 mode KEEP -> KEEP
+        keep_result = dict(parity_result)
+        keep_result["decision"] = "KEEP"
+        keep_result["var_win_share"] = 32.0
+        keep_result["z_score"] = 2.4
+
+        with patch("ab_test.PROJECT_ROOT", self.temp_dir):
+            with patch("ab_test._run_single_mode_simulation", return_value=keep_result):
+                run_ab_test_engine(
+                    desc="Eval improvement candidate",
+                    modes="standard",
+                    target="EVAL_IMPROVEMENT",
+                    skip_smoke=True,
+                )
+
+        records = json.loads(history_file.read_text())
+        self.assertEqual(records[-1]["recommendation"], "KEEP")
+        self.assertEqual(records[-1]["stop_type"], "MATRIX_COMPLETE")
 
     @patch("ab_test.ensure_dashboard_running")
     @patch("tests.test_strategy.run_variant_unit_tests", return_value=(True, "All passed"))

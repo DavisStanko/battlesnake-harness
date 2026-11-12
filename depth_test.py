@@ -412,6 +412,28 @@ def is_parity_target(target: Optional[str]) -> bool:
     )
 
 
+def is_depth_improvement_target(target: Optional[str]) -> bool:
+    """
+    Returns True if target indicates a search, pruning, or engine speedup task
+    where depth or throughput gain must be directly demonstrated in Stage 2.
+    """
+    if not target:
+        return False
+    t = target.strip().upper()
+    return t == "DEPTH_IMPROVEMENT" or ("DEPTH" in t and "IMPROVEMENT" in t)
+
+
+def is_eval_improvement_target(target: Optional[str]) -> bool:
+    """
+    Returns True if target indicates an evaluation or heuristic improvement task
+    where depth/throughput is purely diagnostic and game win share decides.
+    """
+    if not target:
+        return True
+    t = target.strip().upper()
+    return t in ("EVAL_IMPROVEMENT", "IMPROVEMENT") or not (is_parity_target(target) or is_depth_improvement_target(target))
+
+
 def run_depth_test(
     baseline_strat: str = "strategies.strategy_baseline",
     variant_strat: str = "strategies.strategy_variant",
@@ -438,7 +460,12 @@ def run_depth_test(
     print(f" Variant:  {variant_strat}")
     print(f" Budget:   {time_ms} ms | Repeats: {repeats} per position | Workers: {workers}")
     if target:
-        gate_desc = "Strict Non-Regression Gate (Depth >= 0, Mode NPS >= 0.90x, Overall NPS >= 0.95x)" if parity_mode else "Informational Diagnostic (Matrix Win-Share Decides)"
+        if parity_mode:
+            gate_desc = "Strict Non-Regression Gate (Depth >= 0, Mode NPS >= 0.90x, Overall NPS >= 0.95x)"
+        elif is_depth_improvement_target(target):
+            gate_desc = "Depth Gain Gate (Candidate must show depth or throughput increase: Depth > 0 or NPS > 1.05x)"
+        else:
+            gate_desc = "Informational Diagnostic (Self-Play Win-Share Decides)"
         print(f" Target:   {target} [{gate_desc}]")
     print(f" Fixtures: {fixtures_dir}")
     print("=" * 86)
@@ -696,6 +723,11 @@ def run_depth_test(
             flagged_regressions.append(f"overall throughput ({overall_nps_r:.2f}x < 0.95x)")
         if overall_var_d < overall_base_d and not any("overall depth" in f for f in flagged_regressions):
             flagged_regressions.append(f"overall depth ({overall_var_d:.1f} < {overall_base_d:.1f})")
+    elif is_depth_improvement_target(target):
+        if overall_var_d <= overall_base_d and overall_nps_r < 1.05:
+            flagged_regressions.append(
+                f"failed depth improvement goal (variant depth {overall_var_d:.1f} <= base {overall_base_d:.1f}, NPS ratio {overall_nps_r:.2f}x < 1.05x)"
+            )
 
     overall_pass = len(flagged_regressions) == 0
 
@@ -868,8 +900,8 @@ def parse_args() -> argparse.Namespace:
         "--target",
         type=str,
         default=None,
-        choices=["IMPROVEMENT", "PARITY", "BUG FIX", "HARNESS VERIFICATION"],
-        help="Target outcome classification (enforces strict NPS and depth gating for parity modes).",
+        choices=["EVAL_IMPROVEMENT", "DEPTH_IMPROVEMENT", "PARITY", "IMPROVEMENT", "BUG FIX", "HARNESS VERIFICATION"],
+        help="Target outcome classification (EVAL_IMPROVEMENT, DEPTH_IMPROVEMENT, PARITY).",
     )
     return parser.parse_args()
 

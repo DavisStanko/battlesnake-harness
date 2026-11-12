@@ -2380,8 +2380,8 @@ def parse_args() -> argparse.Namespace:
         "--target",
         type=str,
         required=True,
-        choices=["IMPROVEMENT", "PARITY", "BUG FIX", "HARNESS VERIFICATION"],
-        help="Mandatory target outcome classification (e.g. --target PARITY, --target IMPROVEMENT)",
+        choices=["EVAL_IMPROVEMENT", "DEPTH_IMPROVEMENT", "PARITY", "IMPROVEMENT", "BUG FIX", "HARNESS VERIFICATION"],
+        help="Mandatory target outcome classification (EVAL_IMPROVEMENT, DEPTH_IMPROVEMENT, PARITY)",
     )
     return parser.parse_args()
 
@@ -2407,8 +2407,10 @@ def run_ab_test_engine(
     target: Optional[str] = None,
 ) -> None:
     if not target:
-        raise ValueError("Missing mandatory parameter: 'target'. Must specify --target (e.g. PARITY or IMPROVEMENT).")
+        raise ValueError("Missing mandatory parameter: 'target'. Must specify --target (EVAL_IMPROVEMENT, DEPTH_IMPROVEMENT, PARITY).")
     target = target.strip().upper()
+    if target == "IMPROVEMENT":
+        target = "EVAL_IMPROVEMENT"
 
     # Clean any [TARGET: ...] tag from desc so it never appears in the title
     desc = re.sub(r"\s*\[TARGET:\s*[^\]]+\]", "", desc, flags=re.I).strip()
@@ -2669,7 +2671,114 @@ def run_ab_test_engine(
         print_summary(0, results, stop_type, stop_reason, history_path, experiment_desc=desc, recommendation=recommendation)
         return
 
-    print(f"[3/3] Executing {matrix_title}...")
+    # ── Stage 3: External Pool / Zoo Evaluation Gate (Fast Anti-Regression Filter) ──
+    pool_data = checkpoint_data.get("pool_data")
+    pool_stage_res = None
+    pool_exempt = target in ("BUG FIX", "HARNESS VERIFICATION")
+
+    if not pool_exempt:
+        if pool_data:
+            print("[3/4] Stage 3 External Pool Gate (Loaded from checkpoint)...")
+            pool_stage_res = {
+                "success": True,
+                "decision": "PARITY",
+                "stop_type": "POOL_COMPLETE",
+                "stop_reason": "Loaded from checkpoint",
+                "pool_data": pool_data,
+            }
+        else:
+            print("\n[3/4] Executing Stage 3 External Pool Evaluation Gate (Fast Anti-Regression Filter)...")
+            pool_config_file = pool if pool is not None else DEFAULT_POOL_CONFIG_PATH
+            try:
+                pool_stage_res = run_pool_stage(
+                    pool_config_path=pool_config_file,
+                    active_matrix=active_matrix,
+                    pool_games=pool_games,
+                    threads=threads,
+                    desc=desc,
+                    target=target,
+                    baseline_module=_baseline_module_name,
+                    variant_module=_variant_module_name,
+                    dash_client=dash_client,
+                )
+            except Exception as e:
+                fail_reason = f"External pool gate required for target '{target}', but pool failed to run: {e}"
+                if dash_client is not None:
+                    dash_client.set_finished(
+                        stop_type="FAILED",
+                        stop_reason=fail_reason,
+                        recommendation="FAILED",
+                        csv_path="",
+                        duration_sec=time.perf_counter() - t_wall_start,
+                    )
+                print(f"\n[❌] FATAL ERROR: {fail_reason}\n", file=sys.stderr)
+                raise RuntimeError(fail_reason) from e
+
+            if not pool_stage_res.get("success", False):
+                # Regression confirmed in pool gate. Fast abort without running self-play!
+                pool_mode_stats = pool_stage_res.get("pool_data", [])
+                overall_recommendation = "REVERT"
+                overall_stop_type = pool_stage_res.get("stop_type", "POOL_FAILED")
+                overall_stop_reason = pool_stage_res.get("stop_reason", "External pool gate confirmed regression.")
+                total_wall_sec = time.perf_counter() - t_wall_start
+
+                history_path = save_run_history(
+                    _baseline_module_name,
+                    _variant_module_name,
+                    sum(m["games"] for m in pool_mode_stats),
+                    {
+                        _baseline_module_name: {"wins": 0, "losses": 0, "draws": 0},
+                        _variant_module_name: {"wins": 0, "losses": 0, "draws": 0},
+                    },
+                    overall_stop_type,
+                    overall_stop_reason,
+                    overall_recommendation,
+                    experiment_desc=desc,
+                    matrix_results=None,
+                    game_mode=modes,
+                    depth_results=depth_results,
+                    unit_tests_data=unit_tests_result,
+                    pool_data=pool_mode_stats,
+                )
+
+                if dash_client is not None:
+                    dash_client.set_finished(
+                        overall_stop_type,
+                        overall_stop_reason,
+                        overall_recommendation,
+                        str(history_path),
+                        duration_sec=total_wall_sec,
+                        pool_modes=pool_mode_stats,
+                        opponents=pool_stage_res.get("opponents", []),
+                    )
+                pool_delta_per_mode = ", ".join([f"{m['mode']}: {m['delta']:+.1f}% (z={m['z_score']:+.2f})" for m in pool_mode_stats])
+                ledger_path = append_results_ledger(
+                    description=desc,
+                    self_play_delta="",
+                    pool_delta=pool_delta_per_mode,
+                    decision=overall_recommendation,
+                )
+                print(f"  Results Ledger:   Appended row to {ledger_path.resolve()}")
+                print_matrix_summary(
+                    matrix_results=[],
+                    overall_recommendation=overall_recommendation,
+                    overall_stop_reason=overall_stop_reason,
+                    total_games=sum(m["games"] for m in pool_mode_stats),
+                    total_wall_sec=total_wall_sec,
+                    experiment_desc=desc,
+                    history_path=history_path,
+                    depth_results=depth_results,
+                )
+                clear_checkpoint(results_dir)
+                return
+
+            checkpoint_data["pool_data"] = pool_stage_res.get("pool_data")
+            save_checkpoint(results_dir, checkpoint_data)
+            print("  [✓] Stage 3 External Pool Gate passed (no regression vs zoo snakes).\n")
+
+    # ── Stage 4: Self-Play Matrix (Proving Ground & Acceptor) ──
+    stage_header = "[4/4]" if not pool_exempt else "[3/3]"
+    print(f"{stage_header} Executing {matrix_title}...")
     matrix_progress = [
         {
             "mode": m["mode"],
@@ -2911,121 +3020,35 @@ def run_ab_test_engine(
         clear_checkpoint(results_dir)
         return
 
-    # Here, matrix achieved KEEP or PARITY!
+    # ── Stage 4 Self-Play Completion: Acceptance / Verdict Evaluation ──
     self_play_deltas = [
         f"{r['mode']}: {r['var_win_share'] - r['target_share']:+.1f}%"
         for r in matrix_results
     ]
+    pool_mode_stats = (pool_stage_res.get("pool_data") if pool_stage_res else None) or checkpoint_data.get("pool_data") or []
+    pool_deltas = [
+        f"{m['mode']}: {m['delta']:+.1f}% (z={m['z_score']:+.2f})"
+        for m in pool_mode_stats
+    ]
 
-    if target in ("PARITY", "IMPROVEMENT"):
-        # Rules 1 & 2: Self-play can only reject or qualify. Acceptance strictly requires the pool gate + replication.
-        print("\n" + "=" * 80)
-        print(f"  [✓] Stage 3 Self-Play Matrix Passed ({len(keep_modes)} improved, {len(parity_modes)} at parity).")
-        print(f"      Target '{target}' mandates proceeding to Stage 4 External Pool Gate.")
-        print("=" * 80 + "\n")
-
-        pool_config_file = pool if pool is not None else DEFAULT_POOL_CONFIG_PATH
-        try:
-            pool_stage_res = run_pool_stage(
-                pool_config_path=pool_config_file,
-                active_matrix=active_matrix,
-                pool_games=pool_games,
-                threads=threads,
-                desc=desc,
-                target=target,
-                baseline_module=baseline_module,
-                variant_module=variant_module,
-                dash_client=dash_client,
-            )
-        except Exception as e:
-            fail_reason = f"External pool gate required for target '{target}', but pool failed to run: {e}"
-            if dash_client is not None:
-                dash_client.set_finished(
-                    stop_type="FAILED",
-                    stop_reason=fail_reason,
-                    recommendation="FAILED",
-                    csv_path="",
-                    duration_sec=time.perf_counter() - t_wall_start,
-                )
-            print(f"\n[❌] FATAL ERROR: {fail_reason}\n", file=sys.stderr)
-            raise RuntimeError(fail_reason) from e
-
-        overall_recommendation = pool_stage_res["decision"]
-        overall_stop_type = pool_stage_res["stop_type"]
-        overall_stop_reason = pool_stage_res["stop_reason"]
-        pool_mode_stats = pool_stage_res["pool_data"]
-        pool_opponents = pool_stage_res.get("opponents", [])
-        total_pool_games = len(pool_stage_res.get("all_games", []))
-        total_games_all += total_pool_games
-
-        history_path = save_run_history(
-            STRATEGY_BASELINE,
-            STRATEGY_VARIANT,
-            total_games_all,
-            agg_results,
-            overall_stop_type,
-            overall_stop_reason,
-            overall_recommendation,
-            experiment_desc=desc,
-            matrix_results=matrix_results,
-            game_mode=modes,
-            depth_results=depth_results,
-            unit_tests_data=unit_tests_result,
-            pool_data=pool_mode_stats,
-        )
-
-        total_wall_sec = time.perf_counter() - t_wall_start
-        if dash_client is not None:
-            dash_client.set_finished(
-                overall_stop_type,
-                overall_stop_reason,
-                overall_recommendation,
-                str(history_path),
-                duration_sec=total_wall_sec,
-                pool_modes=pool_mode_stats,
-                opponents=pool_opponents,
-            )
-        time.sleep(0.3)
-
-        print_matrix_summary(
-            matrix_results=matrix_results,
-            overall_recommendation=overall_recommendation,
-            overall_stop_reason=overall_stop_reason,
-            total_games=total_games_all,
-            total_wall_sec=total_wall_sec,
-            experiment_desc=desc,
-            history_path=history_path,
-            depth_results=depth_results,
-        )
-
-        run_post_benchmark_blunder_pipeline(
-            matrix_results=matrix_results,
-            max_losses=5,
-            results_dir=results_dir,
-        )
-        clear_checkpoint(results_dir)
-
-        pool_delta_per_mode = ", ".join([f"{m['mode']}: {m['delta']:+.1f}% (z={m['z_score']:+.2f})" for m in pool_mode_stats])
-        append_results_ledger(
-            description=desc,
-            self_play_delta=", ".join(self_play_deltas),
-            pool_delta=pool_delta_per_mode,
-            decision=overall_recommendation,
-        )
-        return
-
-    # For pool-exempt targets (BUG FIX under Rule 3, HARNESS VERIFICATION):
-    if keep_modes:
+    if target in ("EVAL_IMPROVEMENT", "IMPROVEMENT"):
+        if keep_modes:
+            overall_recommendation = "KEEP"
+            overall_stop_type = "MATRIX_COMPLETE"
+            overall_stop_reason = f"Passed all stages! Stage 3 Pool confirmed non-regression and Stage 4 Self-Play confirmed improvement in {len(keep_modes)} mode(s)."
+        else:
+            overall_recommendation = "REVERT"
+            overall_stop_type = "MATRIX_PARITY_FAILED_TARGET"
+            overall_stop_reason = f"Targeted {target} but variant achieved only parity across all modes in self-play (0 improved, {len(parity_modes)} at parity)."
+    elif target == "DEPTH_IMPROVEMENT":
         overall_recommendation = "KEEP"
         overall_stop_type = "MATRIX_COMPLETE"
-        if parity_modes:
-            overall_stop_reason = f"Passed regression criteria ({len(keep_modes)} improved, {len(parity_modes)} at parity)."
-        else:
-            overall_stop_reason = f"All {len(keep_modes)} tested modes passed with confirmed improvement."
-    else:
-        overall_recommendation = "PARITY"
+        overall_stop_reason = f"Passed all stages! Stage 2 Depth Benchmark confirmed search gains and Stage 4 Self-Play confirmed non-regression ({len(keep_modes)} improved, {len(parity_modes)} at parity)."
+    else:  # PARITY, BUG FIX, HARNESS VERIFICATION
+        overall_recommendation = "KEEP" if keep_modes else "PARITY"
         overall_stop_type = "MATRIX_COMPLETE"
-        overall_stop_reason = f"All {len(parity_modes)} tested modes performed at parity with no regression detected."
+        overall_stop_reason = f"Passed all stages! Non-regression confirmed across all {len(matrix_results)} tested modes in self-play."
+
     if is_partial_matrix:
         overall_stop_reason += f" [Note: Isolated mode test on {mode_names}]"
 
@@ -3042,9 +3065,19 @@ def run_ab_test_engine(
         game_mode=modes,
         depth_results=depth_results,
         unit_tests_data=unit_tests_result,
+        pool_data=pool_mode_stats,
     )
 
-    dash_client.set_finished(overall_stop_type, overall_stop_reason, overall_recommendation, str(history_path), duration_sec=total_wall_sec)
+    if dash_client is not None:
+        dash_client.set_finished(
+            overall_stop_type,
+            overall_stop_reason,
+            overall_recommendation,
+            str(history_path),
+            duration_sec=total_wall_sec,
+            pool_modes=pool_mode_stats,
+            opponents=pool_stage_res.get("opponents", []) if pool_stage_res else [],
+        )
     time.sleep(0.3)
 
     print_matrix_summary(
@@ -3058,23 +3091,20 @@ def run_ab_test_engine(
         depth_results=depth_results,
     )
 
-    # Automated post-benchmark blunder extraction on worst variant losses
     run_post_benchmark_blunder_pipeline(
         matrix_results=matrix_results,
         max_losses=5,
         results_dir=results_dir,
     )
-
-    # Simulation suite finished; clean up active checkpoint
     clear_checkpoint(results_dir)
 
-    # Append self-play row to harness/results_ledger.csv
     append_results_ledger(
         description=desc,
         self_play_delta=", ".join(self_play_deltas),
-        pool_delta="",
+        pool_delta=", ".join(pool_deltas),
         decision=overall_recommendation,
     )
+    return
 
 
 def execute_pool_evaluation_round(
@@ -3145,7 +3175,7 @@ def execute_pool_evaluation_round(
                             completed_games += pool_games
                         dash_client.update_pool_game(
                             game_num=completed_games,
-                            max_games=pool_games * 2,
+                            max_games=pool_games * 2 if round_label == "Fresh-Seed Replication" else pool_games,
                             mode=m_mode,
                             cand_score=cand_res["score"],
                             base_score=base_res["score"],
@@ -3177,7 +3207,7 @@ def execute_pool_evaluation_round(
                         completed_games += pool_games
                     dash_client.update_pool_game(
                         game_num=completed_games,
-                        max_games=pool_games * 2,
+                        max_games=pool_games * 2 if round_label == "Fresh-Seed Replication" else pool_games,
                         mode=m_mode,
                         cand_score=cand_res["score"],
                         base_score=base_res["score"],
@@ -3279,7 +3309,7 @@ def execute_pool_evaluation_round(
                 z_score=z_score,
                 decision=decision,
                 games=N + (pool_games if round_label == "Fresh-Seed Replication" else 0),
-                max_games=pool_games * 2,
+                max_games=pool_games * 2 if round_label == "Fresh-Seed Replication" else pool_games,
                 cand_games=N + (pool_games if round_label == "Fresh-Seed Replication" else 0),
                 base_games=N + (pool_games if round_label == "Fresh-Seed Replication" else 0),
                 duration_sec=t_mode_elapsed,
@@ -3409,9 +3439,9 @@ def run_pool_stage(
         )
 
     print("=" * 80)
-    print("             STAGE 4: EXTERNAL POOL EVALUATION GATE")
+    print("             STAGE 3: EXTERNAL POOL EVALUATION GATE")
     print("=" * 80)
-    print(f"  Target:           {target} (Mandatory external pool gate)")
+    print(f"  Target:           {target} (Fast anti-regression filter)")
     print(f"  External Pool:    {len(pool_snakes)} snakes")
     print(f"  Sample Budget:    {pool_games} paired games per mode")
     print("=" * 80 + "\n")
@@ -3431,17 +3461,11 @@ def run_pool_stage(
     round1_reverts = [m for m in round1_stats if m["decision"] == "REVERT"]
     round1_keeps = [m for m in round1_stats if m["decision"] == "KEEP"]
 
-    if target == "IMPROVEMENT":
-        criterion_met = (len(round1_reverts) == 0 and len(round1_keeps) > 0)
-    else:  # PARITY
-        criterion_met = (len(round1_reverts) == 0)
+    criterion_met = (len(round1_reverts) == 0)
 
     if not criterion_met:
         overall_decision = "REVERT"
-        if round1_reverts:
-            overall_reason = f"External pool evaluation confirmed regression in {len(round1_reverts)} of {len(round1_stats)} mode(s)."
-        else:
-            overall_reason = f"External pool evaluation failed improvement criterion for {target}."
+        overall_reason = f"Stage 3 External pool evaluation confirmed regression in {len(round1_reverts)} of {len(round1_stats)} mode(s)."
         return {
             "success": False,
             "decision": overall_decision,
@@ -3453,63 +3477,18 @@ def run_pool_stage(
             "replicated": False,
         }
 
-    # 2. Automatic Fresh-Seed Replication
-    print("\n" + "=" * 80)
-    print("             STAGE 4: FRESH-SEED REPLICATION GATE")
-    print("=" * 80)
-    print(f"  Primary pool criterion passed! Running mandatory fresh-seed replication...")
-    print("=" * 80 + "\n")
-
-    round2_stats, round2_games, round2_opps = execute_pool_evaluation_round(
-        pool_snakes=pool_snakes,
-        active_matrix=active_matrix,
-        variant_module=variant_module,
-        baseline_module=baseline_module,
-        pool_games=pool_games,
-        threads=threads,
-        seed_offset=142_000,
-        dash_client=dash_client,
-        round_label="Fresh-Seed Replication",
-    )
-
-    round2_reverts = [m for m in round2_stats if m["decision"] == "REVERT"]
-    round2_keeps = [m for m in round2_stats if m["decision"] == "KEEP"]
-
-    if target == "IMPROVEMENT":
-        rep_confirmed = (len(round2_reverts) == 0 and len(round2_keeps) > 0)
-    else:  # PARITY
-        rep_confirmed = (len(round2_reverts) == 0)
-
-    if not rep_confirmed:
-        overall_decision = "REVERT"
-        overall_reason = f"Passed initial pool evaluation, but failed fresh-seed replication ({len(round2_reverts)} mode(s) regressed)."
-        return {
-            "success": False,
-            "decision": overall_decision,
-            "stop_type": "POOL_REPLICATION_FAILED",
-            "stop_reason": overall_reason,
-            "pool_data": round2_stats,
-            "all_games": round1_games + round2_games,
-            "opponents": round2_opps,
-            "replicated": False,
-        }
-
-    if target == "IMPROVEMENT" or (target == "PARITY" and len(round2_keeps) > 0):
-        overall_decision = "KEEP"
-        overall_reason = f"Passed external pool evaluation and confirmed improvement on fresh-seed replication ({len(round2_stats)} mode(s))."
-    else:
-        overall_decision = "PARITY"
-        overall_reason = f"Passed external pool evaluation and confirmed parity on fresh-seed replication ({len(round2_stats)} mode(s))."
+    overall_decision = "KEEP" if len(round1_keeps) > 0 else "PARITY"
+    overall_reason = f"Passed Stage 3 External Pool Gate with zero regressions across {len(round1_stats)} mode(s)."
 
     return {
         "success": True,
         "decision": overall_decision,
         "stop_type": "POOL_COMPLETE",
         "stop_reason": overall_reason,
-        "pool_data": round2_stats,
-        "all_games": round1_games + round2_games,
-        "opponents": round2_opps,
-        "replicated": True,
+        "pool_data": round1_stats,
+        "all_games": round1_games,
+        "opponents": round1_opps,
+        "replicated": False,
     }
 
 

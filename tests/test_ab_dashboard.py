@@ -888,7 +888,7 @@ class TestDashboardSkip(unittest.TestCase):
         self.assertGreaterEqual(d_pool_start["suite_elapsed_seconds"], 330.0)
         self.assertEqual(d_pool_start["matrix_duration_sec"], 300.0)
         self.assertAlmostEqual(d_pool_start["games_progress_percent"], 64.7, places=1)
-        self.assertAlmostEqual(d_pool_start["progress_percent"], 10.2, places=1)
+        self.assertAlmostEqual(d_pool_start["progress_percent"], 11.0, places=1)
 
     def test_target_and_pool_enabled_in_dashboard_state(self):
         """Test target classification and pool_enabled status tracking."""
