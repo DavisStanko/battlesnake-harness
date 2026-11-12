@@ -332,36 +332,29 @@ def calculate_eta(
                 "eta_seconds": None,
             })
 
-    # ── Stage 4: Zoo Pool Gate Modes (when pool_data provided and not already in matrix_progress, or queued after self-play) ──
+    # ── Stage 4: Zoo Pool Gate Modes / Queued Stage 4 Self-Play Matrix Modes ──
     rem_pool_sec = 0.0
     pool_breakdown = []
     medians_pool = get_mode_medians(timings, target_run_type="pool") if timings else {}
 
-    if run_type == "pool" and not modes_to_calc and pool_data:
-        p_modes = pool_data.get("mode_results") or pool_data.get("modes") or pool_data.get("mode_stats") or {}
-        for m_name in ("constrictor", "royale", "duel", "standard"):
-            pm = p_modes.get(m_name, {})
-            p_dec = pm.get("decision")
-            p_max = pm.get("max_games", pool_games_per_mode * 2) or pool_games_per_mode * 2
-            is_curr_pool = (m_name == curr_mode_clean)
-            cand_g = pm.get("cand_games", current_played if is_curr_pool else 0)
-            if p_dec or cand_g >= p_max:
-                p_left = 0
-            elif is_curr_pool:
-                p_left = max(0, p_max - current_played)
-            else:
-                p_left = p_max
-
-            spg = (current_mode_elapsed / rate_games) if (is_curr_pool and rate_games >= 5 and current_mode_elapsed > 0) else (medians_pool.get(m_name) or DEFAULT_POOL_RATES.get(m_name, 12.0))
-            m_eta = p_left * spg
-            rem_pool_sec += m_eta
-            pool_breakdown.append({
+    if run_type == "pool":
+        rem_pool_sec = rem_matrix_sec
+        pool_breakdown = [dict(b, stage="pool") for b in matrix_breakdown]
+        rem_matrix_sec = 0.0
+        matrix_breakdown = []
+        target_self_modes = [item[0] for item in modes_to_calc] if modes_to_calc else ["constrictor", "royale", "duel", "standard"]
+        for m_name in target_self_modes:
+            spg = medians.get(m_name) or DEFAULT_SELF_RATES.get(m_name, 10.0)
+            m_left = 200
+            mode_eta = m_left * spg
+            rem_matrix_sec += mode_eta
+            matrix_breakdown.append({
                 "mode": m_name,
-                "stage": "pool",
-                "games_left": p_left,
+                "stage": "self",
+                "games_left": m_left,
                 "rate_spg": round(spg, 3),
-                "rate_source": "live" if is_curr_pool else "history",
-                "eta_seconds": round(m_eta, 1),
+                "rate_source": "history" if m_name in medians else "default",
+                "eta_seconds": round(mode_eta, 1),
             })
     elif include_pool_stage and run_type in ("self", "unit", "depth"):
         # Pool gate is queued for after self-play
@@ -1031,6 +1024,10 @@ def calculate_suite_progress(
         else:
             total_completed += current_played
             total_planned += target_games
+        # Queued Stage 4 (Self-Play Matrix) games when self-play has not executed yet
+        if not self_play_matrix:
+            active_count = len(pool_matrix) if pool_matrix else 4
+            total_planned += (active_count * 200)
     elif run_type == "self":
         if pool_enabled:
             # Pool gate is queued to run after self-play
@@ -1842,6 +1839,7 @@ class DashboardState:
                     self.game_mode = mode
                     self.pool_mode_start_time = self.last_game_time
                     self.pool_current_round_games = 0
+                    self.pool_current_mode_games = 0
                 if round_label:
                     self.pool_round_label = round_label
                 self.pool_current_round_games += 1
@@ -1862,6 +1860,8 @@ class DashboardState:
                 self.pool_data["cand_score"] += c_score
                 self.pool_data["base_score"] += b_score
                 self.pool_data["total_games"] = self.total_played
+                self.pool_data["cand_games"] = self.pool_current_mode_games
+                self.pool_data["base_games"] = self.pool_current_mode_games
                 if payload.get("cand_won"):
                     self.pool_data["cand_wins"] += 1
                     self.wins_variant += 1
@@ -5079,8 +5079,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 
         const defaultPoolMax = pool.max_games || (data.run_type === 'pool' ? (data.target_games || 40) : 40);
         const maxGames = md.max_games || defaultPoolMax;
-        const candGames = md.cand_games != null ? md.cand_games : (isCurrentActive ? (pool.cand_games || data.total_played || 0) : (md.games != null ? md.games : 0));
-        const baseGames = md.base_games != null ? md.base_games : (isCurrentActive ? (pool.base_games || data.total_played || 0) : (md.games != null ? md.games : 0));
+        const candGames = md.cand_games != null ? md.cand_games : (isCurrentActive ? (pool.cand_games != null ? pool.cand_games : (md.games != null ? md.games : 0)) : (md.games != null ? md.games : 0));
+        const baseGames = md.base_games != null ? md.base_games : (isCurrentActive ? (pool.base_games != null ? pool.base_games : (md.games != null ? md.games : 0)) : (md.games != null ? md.games : 0));
         const gamesActive = Math.max(candGames, baseGames);
 
         let statusClass = 'queued';
@@ -5092,19 +5092,33 @@ DASHBOARD_HTML = """<!DOCTYPE html>
           statusClass = 'queued';
           statusText = 'QUEUED';
         } else if (gamesActive > 0) {
-          const zNum = Number(z != null ? z : 0);
-          const dNum = Number(delta != null ? delta : 0);
-          if (dNum > 0 && zNum >= 1.645) {
+          const dec = (md.decision || m.decision || '').toUpperCase();
+          if (dec === 'KEEP' || dec === 'BETTER') {
             statusText = 'BETTER';
             statusClass = 'better';
             completedPoolModes++;
-          } else if (zNum <= -1.645 || dNum < -0.5) {
+          } else if (dec === 'REVERT' || dec === 'WORSE' || dec === 'FAILED') {
             statusText = 'WORSE';
             statusClass = 'worse';
-          } else {
+          } else if (dec === 'PARITY' || dec === 'EQUAL') {
             statusText = 'EQUAL';
             statusClass = 'equal';
             completedPoolModes++;
+          } else {
+            const zNum = Number(z != null ? z : 0);
+            const dNum = Number(delta != null ? delta : 0);
+            if (dNum > 0 && zNum >= 1.645) {
+              statusText = 'BETTER';
+              statusClass = 'better';
+              completedPoolModes++;
+            } else if (zNum <= -1.645 && dNum < 0) {
+              statusText = 'WORSE';
+              statusClass = 'worse';
+            } else {
+              statusText = 'EQUAL';
+              statusClass = 'equal';
+              completedPoolModes++;
+            }
           }
         }
 
@@ -5379,7 +5393,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         selfStatus = deriveSelfStatus();
         selfDur = formatSeconds(sumMatrixSec);
       } else {
-        selfStatus = 'SKIPPED';
+        selfStatus = 'QUEUED';
         selfDur = '--';
       }
     } else if ((isComplete || isAborted) && completedModes > 0) {
@@ -5769,8 +5783,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 
   function getRecordActiveSources(run) {
     const sources = [];
-    if (recordHasMatrixGames(run)) sources.push('SELF');
     if (recordHasPoolGames(run)) sources.push('POOL');
+    if (recordHasMatrixGames(run)) sources.push('SELF');
     return sources;
   }
 
@@ -6781,8 +6795,8 @@ def render_html_with_state(template_html: str, data: Optional[Dict[str, Any]] = 
                 matrix_rail_class, matrix_rail_status = py_derive_matrix_status(data.get("self_play_matrix", matrix_list), rec, data.get("stop_type"))
                 matrix_dur_str = format_duration(float(matrix_dur_val)) if matrix_dur_val else "--"
             else:
-                matrix_rail_class = "skipped"
-                matrix_rail_status = "SKIPPED"
+                matrix_rail_class = "pending"
+                matrix_rail_status = "QUEUED"
                 matrix_dur_str = "--"
             pool_rail_class = "running"
             pool_rail_status = "RUNNING"
@@ -6856,8 +6870,8 @@ def render_html_with_state(template_html: str, data: Optional[Dict[str, Any]] = 
                 matrix_rail_class, matrix_rail_status = py_derive_matrix_status(data.get("self_play_matrix", matrix_list), rec, data.get("stop_type"))
                 matrix_dur_str = format_duration(float(matrix_dur_val)) if matrix_dur_val else "--"
             else:
-                matrix_rail_class = "skipped"
-                matrix_rail_status = "SKIPPED"
+                matrix_rail_class = "pending"
+                matrix_rail_status = "QUEUED"
                 matrix_dur_str = "--"
             pool_rail_class, pool_rail_status = py_derive_pool_status(pool_data, rec)
             pool_dur_str = format_duration(float(pool_dur_val)) if pool_dur_val else elapsed_str
