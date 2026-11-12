@@ -70,6 +70,9 @@ def append_mode_timing(
     """Appends {mode, run_type, games, elapsed_seconds} to persistent mode_timings.json."""
     if not mode or games <= 0 or elapsed_seconds <= 0:
         return
+    spg = float(elapsed_seconds) / float(games)
+    if spg < 0.5:
+        return  # Reject mock test timings (<0.5s per game)
     p = timings_path or MODE_TIMINGS_FILE
     mode_clean = str(mode).strip().lower()
     run_type_clean = str(run_type).strip().lower()
@@ -121,6 +124,8 @@ def get_mode_medians(
         el = entry.get("elapsed_seconds", 0.0)
         if m and g > 0 and el > 0:
             spg = float(el) / float(g)
+            if spg < 0.5:
+                continue  # Skip mock test entries (<0.5s per game)
             by_mode_runtype[(m, rt)].append(spg)
             by_mode_any[m].append(spg)
 

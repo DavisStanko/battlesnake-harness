@@ -250,8 +250,9 @@ class TestDashboardETA(unittest.TestCase):
         )
 
         self.assertFalse(eta_res["is_stable"])
-        # Standard: 15 left * 1.0s = 15.0s; Constrictor: 20 left * 0.5s = 10.0s -> Total = 25.0s
-        self.assertAlmostEqual(eta_res["total_eta_seconds"], 25.0, places=1)
+        # Standard: 15 left * 1.0s = 15.0s; Constrictor: 20 left * 0.5s = 10.0s -> Pool = 25.0s, Self = 300.0s
+        self.assertAlmostEqual(eta_res["stage_etas"]["pool"], 25.0, places=1)
+        self.assertAlmostEqual(eta_res["total_eta_seconds"], 325.0, places=1)
 
         # At >= 10 games, is_stable becomes True and standard blends with live rate (10.0s / 10 games = 1.0s)
         eta_stable = calculate_eta(
@@ -264,8 +265,9 @@ class TestDashboardETA(unittest.TestCase):
             mode_timings=timings,
         )
         self.assertTrue(eta_stable["is_stable"])
-        # Standard: 10 left * 0.8s = 8.0s; Constrictor: 20 left * 0.5s = 10.0s -> Total = 18.0s
-        self.assertAlmostEqual(eta_stable["total_eta_seconds"], 18.0, places=1)
+        # Standard: 10 left * 0.8s = 8.0s; Constrictor: 20 left * 0.5s = 10.0s -> Pool = 18.0s, Self = 300.0s
+        self.assertAlmostEqual(eta_stable["stage_etas"]["pool"], 18.0, places=1)
+        self.assertAlmostEqual(eta_stable["total_eta_seconds"], 318.0, places=1)
 
     def test_depth_test_eta_calculation(self):
         """
