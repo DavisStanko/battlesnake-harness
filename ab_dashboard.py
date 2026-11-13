@@ -767,7 +767,42 @@ def compute_mode_fixture_nps(depth_data: Optional[Dict[str, Any]]) -> Dict[str, 
     return result
 
 
-def render_depth_mode_summary_rows(depth_data: Optional[Dict[str, Any]]) -> str:
+def get_active_modes_set(data: Optional[Dict[str, Any]]) -> Set[str]:
+    """Derive the set of active / configured modes for the current benchmark run."""
+    if not data:
+        return set()
+    active: Set[str] = set()
+    mp = data.get("matrix_progress")
+    if isinstance(mp, list):
+        for item in mp:
+            if isinstance(item, dict) and item.get("mode"):
+                active.add(str(item["mode"]).lower())
+    sp = data.get("self_play_matrix")
+    if isinstance(sp, list):
+        for item in sp:
+            if isinstance(item, dict) and item.get("mode"):
+                active.add(str(item["mode"]).lower())
+    depth_sums = (data.get("depth_data") or {}).get("mode_summaries") or {}
+    if isinstance(depth_sums, dict):
+        for k in depth_sums.keys():
+            active.add(str(k).lower())
+    pool_stats = (data.get("pool_data") or {}).get("mode_stats") or (data.get("pool_data") or {}).get("modes") or {}
+    if isinstance(pool_stats, dict):
+        for k in pool_stats.keys():
+            active.add(str(k).lower())
+    elif isinstance(pool_stats, list):
+        for item in pool_stats:
+            if isinstance(item, dict) and item.get("mode"):
+                active.add(str(item["mode"]).lower())
+    sel = data.get("selected_modes")
+    if isinstance(sel, list):
+        for s in sel:
+            if isinstance(s, str):
+                active.add(s.lower())
+    return active
+
+
+def render_depth_mode_summary_rows(depth_data: Optional[Dict[str, Any]], active_modes: Optional[Set[str]] = None) -> str:
     """Pre-render the 4 standardized mode summary rows from depth_data.mode_summaries."""
     mode_sums = (depth_data or {}).get("mode_summaries") or {}
     mode_order = [
@@ -781,6 +816,9 @@ def render_depth_mode_summary_rows(depth_data: Optional[Dict[str, Any]]) -> str:
     for m_key, m_name in mode_order:
         ms = mode_sums.get(m_key)
         if not ms:
+            is_omitted = bool(active_modes and (m_key not in active_modes))
+            st_class = "skipped" if is_omitted else "queued"
+            st_text = "SKIPPED" if is_omitted else "QUEUED"
             rows.append(f'''
                   <tr>
                     <td class="td-left" style="font-weight: 700;">{m_name}</td>
@@ -791,7 +829,7 @@ def render_depth_mode_summary_rows(depth_data: Optional[Dict[str, Any]]) -> str:
                     <td class="td-right">--</td>
                     <td class="td-right" style="font-weight: 700; color: var(--pipeline-text-muted);">--</td>
                     <td class="td-right">--</td>
-                    <td class="td-right"><span class="status-chip status-chip-queued matrix-col-status matrix-status-queued">QUEUED</span></td>
+                    <td class="td-right"><span class="status-chip status-chip-{st_class} matrix-col-status matrix-status-{st_class}">{st_text}</span></td>
                   </tr>''')
             continue
         base_d = float(ms.get("base_med_depth", 0.0) or 0.0)
@@ -849,7 +887,7 @@ def render_depth_mode_summary_rows(depth_data: Optional[Dict[str, Any]]) -> str:
     return "".join(rows)
 
 
-def render_pool_modes_rows(pool_data: Optional[Dict[str, Any]], is_running: bool = False, run_type: str = "self") -> str:
+def render_pool_modes_rows(pool_data: Optional[Dict[str, Any]], is_running: bool = False, run_type: str = "self", active_modes: Optional[Set[str]] = None) -> str:
     """Pre-render the 4 mode rows for Zoo Pool Gate."""
     pool = pool_data or {}
     raw_modes = pool.get("mode_results") or pool.get("modes") or pool.get("mode_stats") or {}
@@ -871,11 +909,12 @@ def render_pool_modes_rows(pool_data: Optional[Dict[str, Any]], is_running: bool
     for bm in base_modes:
         mkey = bm["mode"]
         pm = mode_map.get(mkey) or {}
-        cand_s = pm.get("cand_share")
-        base_s = pm.get("base_share")
-        delta = pm.get("delta")
-        z = pm.get("z_score")
-        games = pm.get("games", pm.get("cand_games", 0))
+        is_omitted = bool(active_modes and (mkey not in active_modes))
+        cand_s = None if is_omitted else pm.get("cand_share")
+        base_s = None if is_omitted else pm.get("base_share")
+        delta = None if is_omitted else pm.get("delta")
+        z = None if is_omitted else pm.get("z_score")
+        games = 0 if is_omitted else pm.get("games", pm.get("cand_games", 0))
 
         if games > 0 and cand_s is not None and base_s is not None:
             cand_text = f"{float(cand_s):.1f}%"
@@ -901,7 +940,10 @@ def render_pool_modes_rows(pool_data: Optional[Dict[str, Any]], is_running: bool
             z_text = "--"
             z_col = "var(--pipeline-text-muted)"
 
-        if games == 0:
+        if is_omitted:
+            st_class = "skipped"
+            st_text = "SKIPPED"
+        elif games == 0:
             st_class = "queued"
             st_text = "QUEUED"
         else:
@@ -917,7 +959,7 @@ def render_pool_modes_rows(pool_data: Optional[Dict[str, Any]], is_running: bool
                 st_class = "equal"
                 st_text = "EQUAL"
 
-        games_text = f"{games} / {pm.get('max_games', 40)}" if games > 0 else "--"
+        games_text = "--" if is_omitted else (f"{games} / {pm.get('max_games', 40)}" if games > 0 else "--")
 
         rows.append(f'''
                   <tr>
@@ -1624,6 +1666,19 @@ class DashboardState:
                         self.self_play_matrix = list(self.matrix_progress)
                     if getattr(self, "pool_start_time", None) is None:
                         self.pool_start_time = time.time()
+                elif getattr(self, "run_type", "self") == "pool" and new_run_type == "self":
+                    # Transitioning from pool to self-play: freeze pool duration!
+                    if getattr(self, "pool_duration_sec", None) is None:
+                        if getattr(self, "pool_start_time", None):
+                            self.pool_duration_sec = max(0.0, round(time.time() - self.pool_start_time, 1))
+                        elif self.start_time:
+                            prev_elapsed = (self.end_time or time.time()) - (self.suite_start_time or self.start_time)
+                            unit_dur = float((getattr(self, "unit_tests_data", {}) or {}).get("duration_sec", 0.0) or 0.0)
+                            depth_dur = float((getattr(self, "depth_data", {}) or {}).get("duration_sec", 0.0) or 0.0)
+                            self.pool_duration_sec = max(0.0, round(prev_elapsed - unit_dur - depth_dur, 1))
+                    if getattr(self, "pool_data", None) and isinstance(self.pool_data, dict):
+                        if getattr(self, "pool_duration_sec", None) is not None:
+                            self.pool_data["duration_sec"] = self.pool_duration_sec
                 elif not is_same_experiment:
                     self.matrix_duration_sec = None
                     self.pool_duration_sec = None
@@ -2062,7 +2117,7 @@ class DashboardState:
                     "experiment_desc", "target", "recommendation", "csv_path",
                     "game_mode", "num_snakes", "target_win_share", "matrix_progress", "active_pid",
                     "run_type", "matrix_duration_sec", "pool_duration_sec", "self_play_matrix",
-                    "prior_suite_elapsed", "pool_start_time"
+                    "prior_suite_elapsed", "pool_start_time", "selected_modes"
                 ]:
                     if attr in d:
                         setattr(self, attr, d[attr])
@@ -2421,6 +2476,14 @@ class DashboardState:
                 next_checkpoint_display = "Continuous (z=2.8)"
                 games_to_next = max(0, self.max_games - played)
 
+            pool_dur = float(getattr(self, "pool_duration_sec", None) or 0.0)
+            if pool_dur == 0.0 and getattr(self, "pool_data", None) and isinstance(self.pool_data, dict):
+                p_modes = self.pool_data.get("modes") or {}
+                if isinstance(p_modes, dict):
+                    pool_dur = sum(float(m.get("duration_sec", 0.0) or 0.0) for m in p_modes.values())
+                if pool_dur == 0.0 and self.pool_data.get("duration_sec"):
+                    pool_dur = float(self.pool_data["duration_sec"])
+
             if self.status == "IDLE" or not self.start_time:
                 suite_elapsed = 0.0
                 mode_elapsed = 0.0
@@ -2453,8 +2516,8 @@ class DashboardState:
                     if getattr(self, "matrix_duration_sec", None) is not None:
                         matrix_elapsed = float(self.matrix_duration_sec)
                     else:
-                        matrix_elapsed = max(0.0, suite_elapsed - unit_dur - depth_dur)
-                    pool_elapsed = float(self.pool_duration_sec) if getattr(self, "pool_duration_sec", None) is not None else 0.0
+                        matrix_elapsed = max(0.0, suite_elapsed - unit_dur - depth_dur - pool_dur)
+                    pool_elapsed = pool_dur
 
                 if getattr(self, "run_type", "self") == "pool":
                     pool_start = getattr(self, "pool_start_time", None) or self.start_time or now
@@ -2522,6 +2585,8 @@ class DashboardState:
                 pool_d = dict(pool_d)
                 if getattr(self, "pool_duration_sec", None) is not None:
                     pool_d["duration_sec"] = float(self.pool_duration_sec)
+                elif pool_dur > 0:
+                    pool_d["duration_sec"] = float(pool_dur)
                 if not pool_d.get("modes") and self.matrix_progress and getattr(self, "run_type", "self") == "pool":
                     pool_d["modes"] = {
                         item["mode"].lower(): dict(item)
@@ -2602,7 +2667,7 @@ class DashboardState:
                 "matrix_elapsed_seconds": round(matrix_elapsed, 1),
                 "pool_elapsed_seconds": round(pool_elapsed, 1),
                 "matrix_duration_sec": getattr(self, "matrix_duration_sec", None),
-                "pool_duration_sec": getattr(self, "pool_duration_sec", None),
+                "pool_duration_sec": getattr(self, "pool_duration_sec", None) or (round(pool_dur, 1) if pool_dur > 0 else None),
                 "self_play_matrix": getattr(self, "self_play_matrix", None),
                 "progress_percent": suite_progress_pct,
                 "games_progress_percent": suite_games_pct,
@@ -4316,6 +4381,33 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     }
   }
 
+  function deriveConfiguredModes(data) {
+    if (!data) return new Set();
+    const modes = new Set();
+    if (Array.isArray(data.matrix_progress) && data.matrix_progress.length > 0) {
+      data.matrix_progress.forEach(m => { if (m && m.mode) modes.add(String(m.mode).toLowerCase()); });
+    }
+    if (Array.isArray(data.self_play_matrix) && data.self_play_matrix.length > 0) {
+      data.self_play_matrix.forEach(m => { if (m && m.mode) modes.add(String(m.mode).toLowerCase()); });
+    }
+    const depthSums = (data.depth_data && data.depth_data.mode_summaries) ? data.depth_data.mode_summaries : null;
+    if (depthSums && typeof depthSums === 'object') {
+      Object.keys(depthSums).forEach(k => modes.add(String(k).toLowerCase()));
+    }
+    const poolStats = (data.pool_data && (data.pool_data.mode_stats || data.pool_data.modes)) ? (data.pool_data.mode_stats || data.pool_data.modes) : null;
+    if (poolStats) {
+      if (Array.isArray(poolStats)) {
+        poolStats.forEach(m => { if (m && m.mode) modes.add(String(m.mode).toLowerCase()); });
+      } else if (typeof poolStats === 'object') {
+        Object.keys(poolStats).forEach(k => modes.add(String(k).toLowerCase()));
+      }
+    }
+    if (Array.isArray(data.selected_modes) && data.selected_modes.length > 0) {
+      data.selected_modes.forEach(m => { if (typeof m === 'string') modes.add(m.toLowerCase()); });
+    }
+    return modes;
+  }
+
   function deriveUiState(data) {
     if (!data) return 'EMPTY';
     const expDesc = (data.experiment_desc || '').trim();
@@ -4474,18 +4566,25 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       const unitSec = (unitData.duration_sec && unitData.duration_sec > 0) ? Number(unitData.duration_sec) : (data.total_played > 0 ? 8.3 : 0);
       const depthSec = (depthData.duration_sec && depthData.duration_sec > 0) ? Number(depthData.duration_sec) : 0;
 
-      const rawMatrixSec = (data.matrix_duration_sec != null)
-        ? Math.max(0, Number(data.matrix_duration_sec))
-        : ((data.matrix_elapsed_seconds != null)
-            ? Math.max(0, Number(data.matrix_elapsed_seconds))
-            : Math.max(0, rawSuiteSec - unitSec - depthSec));
-
       const poolData = data.pool_data || {};
-      const rawPoolSec = (data.pool_duration_sec != null)
+      const sumPoolModesSec = (poolData.modes && typeof poolData.modes === 'object')
+        ? Object.values(poolData.modes).reduce((acc, m) => acc + (Number(m.duration_sec) || 0), 0)
+        : 0;
+      const rawPoolSec = (data.pool_duration_sec != null && data.pool_duration_sec > 0)
         ? Math.max(0, Number(data.pool_duration_sec))
-        : (data.pool_elapsed_seconds != null
-            ? Math.max(0, Number(data.pool_elapsed_seconds))
-            : (poolData.duration_sec ? Number(poolData.duration_sec) : Math.max(0, rawSuiteSec - unitSec - depthSec - rawMatrixSec)));
+        : (poolData.duration_sec && poolData.duration_sec > 0
+            ? Number(poolData.duration_sec)
+            : (sumPoolModesSec > 0
+                ? sumPoolModesSec
+                : (data.run_type === 'pool'
+                    ? Math.max(0, rawSuiteSec - unitSec - depthSec)
+                    : (data.pool_elapsed_seconds != null ? Math.max(0, Number(data.pool_elapsed_seconds)) : 0))));
+
+      const rawMatrixSec = (data.matrix_duration_sec != null && data.matrix_duration_sec > 0)
+        ? Math.max(0, Number(data.matrix_duration_sec))
+        : (data.run_type === 'self'
+            ? Math.max(0, rawSuiteSec - unitSec - depthSec - rawPoolSec)
+            : (data.matrix_elapsed_seconds != null ? Math.max(0, Number(data.matrix_elapsed_seconds)) : 0));
 
       this.staticDurations = {
         suiteSec: Math.round(rawSuiteSec),
@@ -4929,13 +5028,18 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       const modeSummaries = depth.mode_summaries || {};
       if (Object.keys(modeSummaries).length === 0) {
         if (isEmpty) {
+          const configuredModes = deriveConfiguredModes(data);
           const modeOrder = [
             { key: 'constrictor', name: 'Constrictor 4P' },
             { key: 'royale', name: 'Royale 4P' },
             { key: 'duel', name: 'Duel 1v1' },
             { key: 'standard', name: 'Standard 4P' }
           ];
-          const rowsHtml = modeOrder.map(m => `
+          const rowsHtml = modeOrder.map(m => {
+            const isOmitted = (configuredModes.size > 0 && !configuredModes.has(m.key));
+            const stClass = isOmitted ? 'skipped' : 'queued';
+            const stText = isOmitted ? 'SKIPPED' : 'QUEUED';
+            return `
             <tr>
               <td class="td-left" style="font-weight: 700;">${m.name}</td>
               <td class="td-right">--</td>
@@ -4945,15 +5049,17 @@ DASHBOARD_HTML = """<!DOCTYPE html>
               <td class="td-right">--</td>
               <td class="td-right" style="font-weight: 700; color: var(--pipeline-text-muted);">--</td>
               <td class="td-right">--</td>
-              <td class="td-right"><span class="status-chip status-chip-queued matrix-col-status matrix-status-queued">QUEUED</span></td>
+              <td class="td-right"><span class="status-chip status-chip-${stClass} matrix-col-status matrix-status-${stClass}">${stText}</span></td>
             </tr>
-          `).join('');
+          `;
+          }).join('');
           setHTML(tbody, rowsHtml);
         } else {
           const emptyMsg = isRunning ? 'Running benchmark...' : 'Benchmark queued.';
           setHTML(tbody, `<tr><td colspan="9" class="empty-cell">${emptyMsg}</td></tr>`);
         }
       } else {
+        const configuredModes = deriveConfiguredModes(data);
         const modeOrder = [
           { key: 'constrictor', name: 'Constrictor 4P' },
           { key: 'royale', name: 'Royale 4P' },
@@ -4962,7 +5068,26 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         ];
         const fixtureNpsMap = computeModeFixtureNps(depth);
         const rowsHtml = modeOrder.map(m => {
-          const s = modeSummaries[m.key] || {};
+          const s = modeSummaries[m.key];
+          const isModePresent = Boolean(s && Object.keys(s).length > 0 && s.base_med_depth != null);
+          const isOmitted = (configuredModes.size > 0 && !configuredModes.has(m.key));
+          if (!isModePresent || isOmitted) {
+            const stClass = isOmitted ? 'skipped' : 'queued';
+            const stText = isOmitted ? 'SKIPPED' : 'QUEUED';
+            return `
+              <tr>
+                <td class="td-left" style="font-weight: 700;">${m.name}</td>
+                <td class="td-right">--</td>
+                <td class="td-right" style="font-weight: 700; color: var(--pipeline-green);">--</td>
+                <td class="td-right" style="color: var(--pipeline-text-muted); font-weight: 700;">--</td>
+                <td class="td-right">--</td>
+                <td class="td-right">--</td>
+                <td class="td-right" style="font-weight: 700; color: var(--pipeline-text-muted);">--</td>
+                <td class="td-right">--</td>
+                <td class="td-right"><span class="status-chip status-chip-${stClass} matrix-col-status matrix-status-${stClass}">${stText}</span></td>
+              </tr>
+            `;
+          }
           const baseD = s.base_med_depth != null ? Number(s.base_med_depth) : 0.0;
           const varD = s.var_med_depth != null ? Number(s.var_med_depth) : 0.0;
           const deltaD = s.delta_depth != null ? Number(s.delta_depth) : (varD - baseD);
@@ -5067,13 +5192,14 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       let totalPoolMax = 0;
       let poolModesCount = 0;
 
+      const configuredModes = deriveConfiguredModes(data);
       const rowsHtml = baseModes.map(bm => {
         const modeKey = bm.mode.toLowerCase();
         const md = modeDataMap[modeKey] || {};
         const m = modeMap[modeKey] || {};
         const isCurrentActive = isPoolRunning && (activeModeClean === modeKey);
 
-        const isOmitted = (matrixList.length > 0 && !modeMap[modeKey] && !modeDataMap[modeKey]);
+        const isOmitted = (configuredModes.size > 0 && !configuredModes.has(modeKey));
         const isExplicitSkipped = (m.status === 'SKIPPED' || md.status === 'SKIPPED' || m.decision === 'SKIPPED' || md.decision === 'SKIPPED');
         const isSkipped = isOmitted || isExplicitSkipped;
 
@@ -5084,8 +5210,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 
         const defaultPoolMax = pool.max_games || (data.run_type === 'pool' ? (data.target_games || 40) : 40);
         const maxGames = md.max_games || defaultPoolMax;
-        const candGames = md.cand_games != null ? md.cand_games : (isCurrentActive ? (pool.cand_games != null ? pool.cand_games : (md.games != null ? md.games : 0)) : (md.games != null ? md.games : 0));
-        const baseGames = md.base_games != null ? md.base_games : (isCurrentActive ? (pool.base_games != null ? pool.base_games : (md.games != null ? md.games : 0)) : (md.games != null ? md.games : 0));
+        const candGames = isOmitted ? 0 : (md.cand_games != null ? md.cand_games : (isCurrentActive ? (pool.cand_games != null ? pool.cand_games : (md.games != null ? md.games : 0)) : (md.games != null ? md.games : 0)));
+        const baseGames = isOmitted ? 0 : (md.base_games != null ? md.base_games : (isCurrentActive ? (pool.base_games != null ? pool.base_games : (md.games != null ? md.games : 0)) : (md.games != null ? md.games : 0)));
         const gamesActive = Math.max(candGames, baseGames);
 
         let statusClass = 'queued';
@@ -5094,8 +5220,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
           statusClass = 'running';
           statusText = 'RUNNING';
         } else if (isSkipped) {
-          statusClass = 'queued';
-          statusText = 'QUEUED';
+          statusClass = 'skipped';
+          statusText = 'SKIPPED';
         } else if (gamesActive > 0) {
           const dec = (md.decision || m.decision || '').toUpperCase();
           if (dec === 'KEEP' || dec === 'BETTER') {
@@ -5225,6 +5351,11 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       let statusLower = status.toLowerCase().replace(/ /g, '-');
       if (statusLower === 'pass') statusLower = 'passed';
       if (statusLower === 'fail') statusLower = 'failed';
+      // User rule: stage rail segments must NEVER display SKIPPED (only individual modes can be skipped)
+      if (status === 'SKIPPED' || statusLower === 'skipped') {
+        status = 'QUEUED';
+        statusLower = 'queued';
+      }
 
       if (seg) {
         const isActive = (id === activeStage);
@@ -5350,7 +5481,40 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     }
     setRailSeg('depth', depthStatus, depthDur);
 
-    // Stage 3: Self-Play Matrix
+    // Stage 3: Zoo Pool Gate (Rail Segment 3)
+    const pool = data.pool_data || {};
+    let poolStatus = 'QUEUED';
+    const sumPoolModesSec = (pool.modes && typeof pool.modes === 'object')
+      ? Object.values(pool.modes).reduce((acc, m) => acc + (Number(m.duration_sec) || 0), 0)
+      : 0;
+    const poolDurSec = (data.pool_duration_sec != null && data.pool_duration_sec > 0)
+      ? Number(data.pool_duration_sec)
+      : (pool.duration_sec && pool.duration_sec > 0 ? Number(pool.duration_sec) : (sumPoolModesSec > 0 ? sumPoolModesSec : null));
+    let poolDur = poolDurSec ? formatSeconds(poolDurSec) : '--';
+
+    if (isEmpty) {
+      poolStatus = 'QUEUED';
+    } else if (isAborted && interruptedStage === 'pool') {
+      poolStatus = 'WORSE';
+      autoSelectStage('pool');
+    } else if (runType === 'pool') {
+      if (isRunning) {
+        poolStatus = 'RUNNING';
+        poolDur = formatDuration(TimerStore.getSnapshot(TimerStore.lastRenderedSuiteSec).poolElapsed);
+        autoSelectStage('pool');
+      } else {
+        poolStatus = derivePoolStatus();
+        poolDur = poolDurSec ? formatSeconds(poolDurSec) : '--';
+      }
+    } else if (pool.total_games && pool.total_games > 0) {
+      poolStatus = derivePoolStatus();
+      poolDur = poolDurSec ? formatSeconds(poolDurSec) : '--';
+    } else {
+      poolStatus = 'QUEUED';
+    }
+    setRailSeg('pool', poolStatus, poolDur);
+
+    // Stage 4: Self-Play Matrix (Rail Segment 4)
     let selfStatus = 'QUEUED';
     const matrixList = (runType === 'pool') ? (data.self_play_matrix || []) : (data.matrix_progress || []);
     const hasSelfProgress = (data.self_play_matrix && data.self_play_matrix.length > 0) || (runType === 'self' && (data.matrix_progress && data.matrix_progress.length > 0));
@@ -5360,9 +5524,10 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 
     const unitTestSec = (unitData && unitData.duration_sec && unitData.duration_sec > 0) ? unitData.duration_sec : ((unitStatus === 'DONE' || unitStatus === 'PASS') ? 8.3 : 0);
     const depthSec = (depth && depth.duration_sec && depth.duration_sec > 0) ? depth.duration_sec : 0;
+    const poolSec = poolDurSec ? Number(poolDurSec) : 0;
     const computedMatrixElapsed = (data.matrix_duration_sec != null && data.matrix_duration_sec > 0)
       ? data.matrix_duration_sec
-      : (data.matrix_elapsed_seconds != null ? data.matrix_elapsed_seconds : Math.max(0, (data.elapsed_seconds || 0) - unitTestSec - depthSec));
+      : (data.matrix_elapsed_seconds != null ? data.matrix_elapsed_seconds : Math.max(0, (data.elapsed_seconds || 0) - unitTestSec - depthSec - poolSec));
 
     if (isEmpty) {
       selfStatus = 'QUEUED';
@@ -5407,41 +5572,11 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     } else if (isRunning && (unitStatus === 'DONE' || unitStatus === 'PASS') && (!depth.duration_sec || depthStatus === 'DONE' || depthStatus === 'PASS' || depthStatus === 'PARITY' || depthStatus === 'BETTER' || depthStatus === 'EQUAL') && (completedModes < matrixList.length)) {
       selfStatus = 'RUNNING';
       selfDur = formatDuration(TimerStore.getSnapshot(TimerStore.lastRenderedSuiteSec).matrixElapsed);
+      autoSelectStage('self');
     } else {
       selfStatus = 'QUEUED';
     }
     setRailSeg('self', selfStatus, selfDur);
-
-    // Stage 4: Zoo Pool Gate
-    const pool = data.pool_data || {};
-    let poolStatus = 'QUEUED';
-    const poolDurSec = (data.pool_duration_sec != null && data.pool_duration_sec > 0)
-      ? data.pool_duration_sec
-      : (pool.duration_sec && pool.duration_sec > 0 ? pool.duration_sec : null);
-    let poolDur = poolDurSec ? formatSeconds(poolDurSec) : '--';
-
-    if (isEmpty) {
-      poolStatus = 'QUEUED';
-    } else if (isAborted && interruptedStage === 'pool') {
-      poolStatus = 'WORSE';
-      autoSelectStage('pool');
-    } else if (pool.total_games && pool.total_games > 0) {
-      if (isRunning && pool.total_games < (pool.max_games || 160)) {
-        poolStatus = 'RUNNING';
-        poolDur = formatDuration(TimerStore.getSnapshot(TimerStore.lastRenderedSuiteSec).poolElapsed);
-        autoSelectStage('pool');
-      } else {
-        poolStatus = derivePoolStatus();
-        poolDur = poolDurSec ? formatSeconds(poolDurSec) : '--';
-      }
-    } else if (isRunning && (matrixList.length > 0 && completedModes >= matrixList.length)) {
-      poolStatus = 'RUNNING';
-      poolDur = formatDuration(TimerStore.getSnapshot(TimerStore.lastRenderedSuiteSec).poolElapsed);
-      autoSelectStage('pool');
-    } else {
-      poolStatus = 'QUEUED';
-    }
-    setRailSeg('pool', poolStatus, poolDur);
 
     // Strict pipeline order invariant while running:
     if (isRunning) {
@@ -5460,6 +5595,11 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       } else if (poolStatus === 'RUNNING') {
         selfStatus = 'QUEUED';
         selfDur = '--';
+      } else if (selfStatus === 'RUNNING') {
+        if (pool.total_games && pool.total_games > 0) {
+          poolStatus = derivePoolStatus();
+          poolDur = poolDurSec ? formatSeconds(poolDurSec) : '--';
+        }
       }
       setRailSeg('depth', depthStatus, depthDur);
       setRailSeg('pool', poolStatus, poolDur);
@@ -5533,7 +5673,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       const isCurrentActive = isSelfRunning && (activeModeClean === modeKey);
       const gamesVal = isCurrentActive ? played : (m.games != null ? m.games : (m.total_played != null ? m.total_played : 0));
 
-      const isOmitted = (data.run_type === 'pool' && !data.self_play_matrix) || (matrixList.length > 0 && !modeMap[modeKey]);
+      const configuredModes = deriveConfiguredModes(data);
+      const isOmitted = (configuredModes.size > 0 && !configuredModes.has(modeKey));
       const isExplicitSkipped = (m.status === 'SKIPPED' || m.decision === 'SKIPPED');
       const isSkipped = isOmitted || isExplicitSkipped;
 
@@ -5541,7 +5682,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       if (isCurrentActive) {
         effectiveStatus = 'RUNNING';
       } else if (isSkipped) {
-        effectiveStatus = 'QUEUED';
+        effectiveStatus = 'SKIPPED';
       } else if (gamesVal > 0) {
         const rawStat = (m.decision || m.status || '').toUpperCase();
         if (['KEEP', 'BETTER'].includes(rawStat)) {
@@ -6324,6 +6465,7 @@ def render_html_with_state(template_html: str, data: Optional[Dict[str, Any]] = 
     status_chip_text, status_chip_class, status_is_visible = derive_status_pill(data)
 
     # Pre-render Self-Play Matrix rows & overall progress
+    active_modes = get_active_modes_set(data)
     base_modes = [
         {"mode": "constrictor", "name": "Constrictor 4P", "target_share": 25.0, "max_games": 200, "num_snakes": 4},
         {"mode": "royale", "name": "Royale 4P", "target_share": 25.0, "max_games": 200, "num_snakes": 4},
@@ -6350,14 +6492,14 @@ def render_html_with_state(template_html: str, data: Optional[Dict[str, Any]] = 
         mkey = bm["mode"]
         m = mode_map.get(mkey, {})
         is_curr = (is_running and game_mode == mkey and run_type == "self")
-        is_omitted = has_matrix and (mkey not in mode_map)
+        is_omitted = (len(active_modes) > 0 and (mkey not in active_modes)) if active_modes else (has_matrix and (mkey not in mode_map))
         is_skipped = is_omitted or (m.get("status") == "SKIPPED") or (m.get("decision") == "SKIPPED")
 
         m_status = str(m.get("status") or m.get("decision") or "PENDING").upper()
         if is_curr:
             eff_status = "RUNNING"
         elif is_skipped:
-            eff_status = "QUEUED"
+            eff_status = "SKIPPED"
         elif m_status in ("KEEP", "BETTER", "PASSED"):
             eff_status = "BETTER"
             completed_modes += 1
@@ -6680,7 +6822,7 @@ def render_html_with_state(template_html: str, data: Optional[Dict[str, Any]] = 
         '<!-- Dynamically populated rows for Constrictor, Royale, Duel, Standard -->',
         matrix_rows_html
     )
-    pool_modes_rendered = render_pool_modes_rows(pool_data, is_running=is_running, run_type=run_type)
+    pool_modes_rendered = render_pool_modes_rows(pool_data, is_running=is_running, run_type=run_type, active_modes=active_modes)
     out = out.replace(
         '<!-- Dynamically populated rows for Pool Modes -->',
         pool_modes_rendered
@@ -6808,12 +6950,21 @@ def render_html_with_state(template_html: str, data: Optional[Dict[str, Any]] = 
             pool_dur_str = elapsed_str
         else:
             depth_status_clean, depth_status_text = py_derive_depth_status(depth_data)
+            sum_p_sec = sum(float(m.get("duration_sec", 0.0) or 0.0) for m in (pool_data.get("modes") or {}).values()) if isinstance(pool_data.get("modes"), dict) else 0.0
+            eff_p_sec = pool_dur_val or sum_p_sec
+            if (pool_data.get("total_games") or 0) > 0:
+                pool_rail_class, pool_rail_status = py_derive_pool_status(pool_data, rec)
+                pool_dur_str = format_duration(float(eff_p_sec)) if eff_p_sec > 0 else "--"
+            else:
+                pool_rail_class = "pending"
+                pool_rail_status = "QUEUED"
+                pool_dur_str = "--"
+
             matrix_rail_class = "running"
             matrix_rail_status = "RUNNING"
-            matrix_dur_str = elapsed_str
-            pool_rail_class = "pending"
-            pool_rail_status = "QUEUED"
-            pool_dur_str = "--"
+            unit_sec = float((unit_data or {}).get("duration_sec", 0.0) or 0.0)
+            depth_sec = float((depth_data or {}).get("duration_sec", 0.0) or 0.0)
+            matrix_dur_str = format_duration(max(0.0, float(elapsed_sec or 0.0) - unit_sec - depth_sec - float(eff_p_sec or 0.0)))
     elif is_aborted:
         if interrupted_stage == "unit":
             unit_status_clean = "failed"
@@ -6846,9 +6997,15 @@ def render_html_with_state(template_html: str, data: Optional[Dict[str, Any]] = 
             matrix_rail_class = "worse"
             matrix_rail_status = "WORSE"
             matrix_dur_str = format_duration(float(matrix_dur_val)) if matrix_dur_val else elapsed_str
-            pool_rail_class = "pending"
-            pool_rail_status = "QUEUED"
-            pool_dur_str = "--"
+            sum_p_sec = sum(float(m.get("duration_sec", 0.0) or 0.0) for m in (pool_data.get("modes") or {}).values()) if isinstance(pool_data.get("modes"), dict) else 0.0
+            eff_p_sec = pool_dur_val or sum_p_sec
+            if (pool_data.get("total_games") or 0) > 0:
+                pool_rail_class, pool_rail_status = py_derive_pool_status(pool_data, rec)
+                pool_dur_str = format_duration(float(eff_p_sec)) if eff_p_sec > 0 else "--"
+            else:
+                pool_rail_class = "pending"
+                pool_rail_status = "QUEUED"
+                pool_dur_str = "--"
         else:
             unit_status_clean = "passed"
             unit_status_text = "PASS"
@@ -6883,9 +7040,15 @@ def render_html_with_state(template_html: str, data: Optional[Dict[str, Any]] = 
         else:
             matrix_rail_class, matrix_rail_status = py_derive_matrix_status(matrix_list, rec, data.get("stop_type"))
             matrix_dur_str = format_duration(float(matrix_dur_val)) if matrix_dur_val else elapsed_str
-            pool_rail_class = "pending"
-            pool_rail_status = "QUEUED"
-            pool_dur_str = "--"
+            sum_p_sec = sum(float(m.get("duration_sec", 0.0) or 0.0) for m in (pool_data.get("modes") or {}).values()) if isinstance(pool_data.get("modes"), dict) else 0.0
+            eff_p_sec = pool_dur_val or sum_p_sec
+            if (pool_data.get("total_games") or 0) > 0:
+                pool_rail_class, pool_rail_status = py_derive_pool_status(pool_data, rec)
+                pool_dur_str = format_duration(float(eff_p_sec)) if eff_p_sec > 0 else "--"
+            else:
+                pool_rail_class = "pending"
+                pool_rail_status = "QUEUED"
+                pool_dur_str = "--"
     else:
         unit_status_clean = "queued"
         unit_status_text = "QUEUED"
@@ -6912,7 +7075,7 @@ def render_html_with_state(template_html: str, data: Optional[Dict[str, Any]] = 
         f'<div class="stage-segment {matrix_rail_class}{matrix_active}" id="railSegment-self">\n        <span class="stage-seg-index">4</span>\n        <div class="stage-seg-info">\n          <span class="stage-seg-name">Self-Play Matrix</span>\n          <span class="stage-seg-duration" id="railDuration-self">{matrix_dur_str}</span>\n        </div>\n        <span class="stage-seg-status matrix-status-{matrix_rail_status.lower()}" id="railStatus-self">{matrix_rail_status}</span>\n      </div>'
     )
 
-    depth_rows_html = render_depth_mode_summary_rows(depth_data)
+    depth_rows_html = render_depth_mode_summary_rows(depth_data, active_modes=active_modes)
     out = out.replace(
         '<!-- Dynamically populated depth mode rows -->',
         depth_rows_html
