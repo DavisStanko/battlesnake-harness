@@ -6,13 +6,11 @@ Replays Constrictor ladder games (from harness/constrictor_games/*.json)
 turn-by-turn against the opening book, measuring the exact book hit rate
 at each turn depth.
 
-Demonstrates how the book covers the opening and how growth passes
-extend coverage deeper into turns 5-10.
+Demonstrates how the book covers opening positions.
 
 Usage:
     python harness/replay_coverage.py
     python harness/replay_coverage.py --book harness/constrictor_opening_book.json
-    python harness/replay_coverage.py --growth-pass
 """
 
 from __future__ import annotations
