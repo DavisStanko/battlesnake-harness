@@ -5397,11 +5397,13 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 
     // Helper to derive pool status: WORSE, BETTER, or EQUAL
     function derivePoolStatus() {
-      if (rec === 'REVERT' || rec === 'REJECT' || rec === 'WORSE') return 'WORSE';
+      if (isAborted && interruptedStage === 'pool') {
+        if (rec === 'REVERT' || rec === 'REJECT' || rec === 'WORSE') return 'WORSE';
+      }
       const pDec = (pool.decision || '').toUpperCase();
       if (['FAILED', 'REVERT', 'WORSE'].includes(pDec)) return 'WORSE';
-      if (['KEEP', 'BETTER'].includes(pDec) || ['KEEP', 'BETTER'].includes(rec)) return 'BETTER';
-      if (['PARITY', 'EQUAL'].includes(pDec) || ['PARITY', 'EQUAL'].includes(rec)) return 'EQUAL';
+      if (['KEEP', 'BETTER'].includes(pDec)) return 'BETTER';
+      if (['PARITY', 'EQUAL'].includes(pDec)) return 'EQUAL';
       const pDelta = pool.delta != null ? pool.delta : ((pool.cand_share || 0) - (pool.base_share || 0));
       const pZ = pool.z_score != null ? pool.z_score : 0.0;
       if (pDelta > 0 && pZ >= 1.645) return 'BETTER';
@@ -6885,14 +6887,15 @@ def render_html_with_state(template_html: str, data: Optional[Dict[str, Any]] = 
         return "equal", "EQUAL"
 
     def py_derive_pool_status(p_data, r_rec):
-        if r_rec in ("REVERT", "REJECT", "WORSE"):
-            return "worse", "WORSE"
+        if interrupted_stage == "pool":
+            if r_rec in ("REVERT", "REJECT", "WORSE"):
+                return "worse", "WORSE"
         p_dec = str(p_data.get("decision") or "").upper()
         if p_dec in ("FAILED", "REVERT", "WORSE"):
             return "worse", "WORSE"
-        if p_dec in ("KEEP", "BETTER") or r_rec in ("KEEP", "BETTER"):
+        if p_dec in ("KEEP", "BETTER"):
             return "better", "BETTER"
-        if p_dec in ("PARITY", "EQUAL") or r_rec in ("PARITY", "EQUAL"):
+        if p_dec in ("PARITY", "EQUAL"):
             return "equal", "EQUAL"
         p_delta = p_data.get("delta")
         if p_delta is None and (p_data.get("cand_share") is not None and p_data.get("base_share") is not None):
