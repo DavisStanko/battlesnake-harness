@@ -321,6 +321,23 @@ def simulate_turn(
     wrap = bool(kwargs.get("wrap", False))
     constrictor = bool(kwargs.get("constrictor", False))
 
+    turn_val: Optional[int] = None
+    if "turn" in kwargs and kwargs["turn"] is not None:
+        try:
+            turn_val = int(kwargs["turn"])
+        except (ValueError, TypeError):
+            pass
+    elif "turn" in raw_board and raw_board["turn"] is not None:
+        try:
+            turn_val = int(raw_board["turn"])
+        except (ValueError, TypeError):
+            pass
+    elif isinstance(board_input, dict) and "turn" in board_input and board_input["turn"] is not None:
+        try:
+            turn_val = int(board_input["turn"])
+        except (ValueError, TypeError):
+            pass
+
     for snake in internal_snakes:
         if len(snake.old_body) == 0:
             continue
@@ -343,15 +360,19 @@ def simulate_turn(
             eaten_foods.add(snake.new_head)
 
     # Apply movement:
-    # Add new head cell. Remove tail cell, unless snake ate food or constrictor mode.
+    # Add new head cell. Remove tail cell, unless snake ate food or constrictor mode (after turn 0).
     for snake in internal_snakes:
         if len(snake.old_body) == 0:
             continue
-        if snake.ate_food or constrictor:
-            # Snake ate food or constrictor: do not remove tail this turn (length increases by 1)
+        is_turn_0 = (turn_val == 0) if turn_val is not None else (
+            len(snake.old_body) >= 3 and snake.old_body[0] == snake.old_body[1] == snake.old_body[2]
+        )
+        constrictor_grows = constrictor and not is_turn_0
+        if snake.ate_food or constrictor_grows:
+            # Snake ate food or constrictor (after turn 0): do not remove tail this turn (length increases by 1)
             snake.new_body = [snake.new_head] + snake.old_body
         else:
-            # Snake did not eat food: remove tail cell
+            # Snake did not eat food (and unspools on turn 0 in constrictor): remove tail cell
             snake.new_body = [snake.new_head] + snake.old_body[:-1]
 
     # ── RULE 2: Reduce health ────────────────────────────────────────────────
@@ -481,7 +502,9 @@ def simulate_turn(
     new_board_state["snakes"] = alive_snakes_out
     new_board_state["eliminated_snakes"] = eliminated_snakes_out
 
-    if "turn" in new_board_state and isinstance(new_board_state["turn"], int):
+    if turn_val is not None:
+        new_board_state["turn"] = turn_val + 1
+    elif "turn" in new_board_state and isinstance(new_board_state["turn"], int):
         new_board_state["turn"] += 1
 
     final_snakes = all_snakes_out if return_all_snakes else alive_snakes_out
