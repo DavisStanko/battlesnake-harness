@@ -38,7 +38,7 @@ TARGET_URL = DEFAULT_TARGET_URL
 SLUG_URL_MAP: Dict[str, str] = {}
 
 # Timeout in seconds for HTTP POST request (allowing generous overhead for network round-trip beyond game.timeout ms)
-REQUEST_TIMEOUT_SEC = float(os.getenv("ZOO_REQUEST_TIMEOUT_SEC", "0.5"))
+REQUEST_TIMEOUT_SEC = float(os.getenv("ZOO_REQUEST_TIMEOUT_SEC", "2.0"))
 
 
 def set_target_url(url: str) -> None:

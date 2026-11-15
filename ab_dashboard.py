@@ -1234,25 +1234,55 @@ def format_mode_stat_line(
     delta: Optional[float],
     cand_pts: Optional[float] = None,
     base_pts: Optional[float] = None,
+    z: Optional[float] = None,
+    mode_key: Optional[str] = None,
 ) -> str:
-    if delta is not None:
-        sign = "+" if delta >= 0 else ""
-        if delta > 0.5:
-            d_col = "var(--pipeline-green)"
-        elif delta < -0.5:
-            d_col = "var(--pipeline-red)"
-        else:
-            d_col = "var(--pipeline-text-muted)"
-        d_span = f' <span style="color: {d_col};">({sign}{delta:.1f}%)</span>'
-    else:
+    if mode_key == "duel":
         d_span = ""
-    pts_span = ""
+        if delta is not None:
+            sign = "+" if delta >= 0 else ""
+            if delta > 0.5:
+                d_col = "var(--pipeline-green)"
+            elif delta < -0.5:
+                d_col = "var(--pipeline-red)"
+            else:
+                d_col = "var(--pipeline-text-muted)"
+            d_span = f' <span style="color: {d_col}; font-weight: 600;">({sign}{delta:.1f}%)</span>'
+        return f'<div class="hist-mode-line">{share:.1f}%{d_span}</div>'
+
+    # 4-player modes (Standard, Royale, Constrictor)
     if cand_pts is not None and base_pts is not None:
-        pts_span = f' <span style="color: var(--pipeline-text-muted); font-size: 0.85em;">[{cand_pts:.2f}/{base_pts:.2f}]</span>'
-    return f'<div class="hist-mode-line">{share:.1f}%{d_span}{pts_span}</div>'
+        delta_pts = cand_pts - base_pts
+        sign = "+" if delta_pts >= 0 else ""
+        if z is not None:
+            if z >= 1.645:
+                col = "var(--pipeline-green)"
+            elif z <= -1.645:
+                col = "var(--pipeline-red)"
+            else:
+                col = "var(--pipeline-amber)"
+            z_str = f", z={z:+.2f}"
+        else:
+            if delta_pts > 0.05:
+                col = "var(--pipeline-green)"
+            elif delta_pts < -0.05:
+                col = "var(--pipeline-red)"
+            else:
+                col = "var(--pipeline-amber)"
+            z_str = ""
+
+        pts_lead = f'<span style="color: {col}; font-weight: 600;">{cand_pts:.2f}/{base_pts:.2f}</span> <span style="color: {col}; font-size: 0.90em;">({sign}{delta_pts:.2f}{z_str})</span>'
+        diag_ws = f' <span style="color: var(--pipeline-text-muted); font-size: 0.85em;">({share:.1f}%)</span>'
+        return f'<div class="hist-mode-line">{pts_lead}{diag_ws}</div>'
+
+    # Legacy records with no placement-points fields recorded:
+    # render "pts not recorded" in the points position and show the win share as the diagnostic
+    pts_not_rec = '<span style="color: var(--pipeline-text-muted); font-size: 0.82em;">pts not recorded</span>'
+    diag_ws = f' <span style="color: var(--pipeline-text-muted); font-size: 0.85em;">({share:.1f}%)</span>'
+    return f'<div class="hist-mode-line">{pts_not_rec}{diag_ws}</div>'
 
 
-def get_history_matrix_mode(run: dict, mode_key: str) -> Optional[Tuple[float, float, Optional[float], Optional[float]]]:
+def get_history_matrix_mode(run: dict, mode_key: str) -> Optional[Tuple[float, float, Optional[float], Optional[float], Optional[float]]]:
     m_results = run.get("matrix_results")
     if isinstance(m_results, list):
         for it in m_results:
@@ -1265,11 +1295,13 @@ def get_history_matrix_mode(run: dict, mode_key: str) -> Optional[Tuple[float, f
                         delta = float(ws) - tgt
                         cand_pts = it.get("cand_mean_pts")
                         base_pts = it.get("base_mean_pts")
+                        z = it.get("z_score")
                         return (
                             float(ws),
                             delta,
                             float(cand_pts) if cand_pts is not None else None,
                             float(base_pts) if base_pts is not None else None,
+                            float(z) if z is not None else None,
                         )
     if run.get("game_mode") == mode_key and run.get("total_games", 0) > 0 and run.get("variant"):
         v = run["variant"]
@@ -1279,16 +1311,18 @@ def get_history_matrix_mode(run: dict, mode_key: str) -> Optional[Tuple[float, f
             delta = float(ws) - tgt
             cand_pts = run.get("cand_mean_pts")
             base_pts = run.get("base_mean_pts")
+            z = run.get("z_score")
             return (
                 float(ws),
                 delta,
                 float(cand_pts) if cand_pts is not None else None,
                 float(base_pts) if base_pts is not None else None,
+                float(z) if z is not None else None,
             )
     return None
 
 
-def get_history_pool_mode(run: dict, mode_key: str) -> Optional[Tuple[float, float, Optional[float], Optional[float]]]:
+def get_history_pool_mode(run: dict, mode_key: str) -> Optional[Tuple[float, float, Optional[float], Optional[float], Optional[float]]]:
     p_data = run.get("pool_data") or run.get("pool_results") or run.get("pool_matrix")
     if p_data:
         p_item = None
@@ -1321,11 +1355,13 @@ def get_history_pool_mode(run: dict, mode_key: str) -> Optional[Tuple[float, flo
                     delta = float(cand_ws) - float(base_ws)
                 cand_pts = p_item.get("cand_mean_pts")
                 base_pts = p_item.get("base_mean_pts")
+                z = p_item.get("z_score")
                 return (
                     float(cand_ws),
                     (float(delta) if delta is not None else 0.0),
                     float(cand_pts) if cand_pts is not None else None,
                     float(base_pts) if base_pts is not None else None,
+                    float(z) if z is not None else None,
                 )
     return None
 
@@ -1337,11 +1373,25 @@ def get_history_mode_cell(run: dict, mode_key: str) -> str:
         if s == "SELF":
             st = get_history_matrix_mode(run, mode_key)
             if st is not None:
-                lines.append(format_mode_stat_line(st[0], st[1], st[2] if len(st) > 2 else None, st[3] if len(st) > 3 else None))
+                lines.append(format_mode_stat_line(
+                    st[0],
+                    st[1],
+                    st[2] if len(st) > 2 else None,
+                    st[3] if len(st) > 3 else None,
+                    st[4] if len(st) > 4 else None,
+                    mode_key=mode_key,
+                ))
         elif s == "POOL":
             st = get_history_pool_mode(run, mode_key)
             if st is not None:
-                lines.append(format_mode_stat_line(st[0], st[1], st[2] if len(st) > 2 else None, st[3] if len(st) > 3 else None))
+                lines.append(format_mode_stat_line(
+                    st[0],
+                    st[1],
+                    st[2] if len(st) > 2 else None,
+                    st[3] if len(st) > 3 else None,
+                    st[4] if len(st) > 4 else None,
+                    mode_key=mode_key,
+                ))
     if not lines:
         return '<span style="color: var(--pipeline-text-muted);">&mdash;</span>'
     return "".join(lines)
@@ -3225,7 +3275,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     }
 
     .hist-mode-line {
-      font-size: 0.80rem;
+      font-size: 0.76rem;
       line-height: 1.35;
       white-space: nowrap;
       text-align: right;
@@ -4132,8 +4182,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                   <tr>
                     <th class="th-left">Mode</th>
                     <th class="th-right">Games</th>
-                    <th class="th-right">Var Share</th>
-                    <th class="th-right">Base Share</th>
+                    <th class="th-right">Var Score</th>
+                    <th class="th-right">Base Score</th>
                     <th class="th-right">Δ (Delta)</th>
                     <th class="th-right">Z-Score</th>
                     <th class="th-right">Status</th>
@@ -4167,7 +4217,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                   <tr>
                     <th class="th-left">Mode</th>
                     <th class="th-right">Games</th>
-                    <th class="th-right">Win Share</th>
+                    <th class="th-right">Score</th>
                     <th class="th-right">Δ (Delta)</th>
                     <th class="th-right">Z-Score</th>
                     <th class="th-right">Time</th>
@@ -4200,28 +4250,28 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <table class="data-table run-history-table" id="historyTable" style="table-layout: fixed; width: 100%;">
         <colgroup>
           <col style="width: 7%;">
-          <col style="width: 23%;">
-          <col style="width: 6%;">
-          <col style="width: 8%;">
+          <col style="width: 21%;">
+          <col style="width: 5%;">
+          <col style="width: 7%;">
           <col style="width: 4%;">
+          <col style="width: 12%;">
+          <col style="width: 12%;">
           <col style="width: 11%;">
-          <col style="width: 11%;">
-          <col style="width: 11%;">
-          <col style="width: 11%;">
-          <col style="width: 8%;">
+          <col style="width: 12%;">
+          <col style="width: 9%;">
         </colgroup>
         <thead>
           <tr>
             <th class="th-left" style="width: 7%;">Date</th>
-            <th class="th-left" style="width: 23%;">Experiment</th>
-            <th class="th-center" style="width: 6%;">Tests</th>
-            <th class="th-center" style="width: 8%;">Depth</th>
+            <th class="th-left" style="width: 21%;">Experiment</th>
+            <th class="th-center" style="width: 5%;">Tests</th>
+            <th class="th-center" style="width: 7%;">Depth</th>
             <th class="th-center" style="width: 4%;">Src</th>
-            <th class="th-right" style="width: 11%;">Constrictor</th>
-            <th class="th-right" style="width: 11%;">Royale</th>
+            <th class="th-right" style="width: 12%;">Constrictor</th>
+            <th class="th-right" style="width: 12%;">Royale</th>
             <th class="th-right" style="width: 11%;">Duel</th>
-            <th class="th-right" style="width: 11%;">Standard</th>
-            <th class="th-right" style="width: 8%;">Verdict</th>
+            <th class="th-right" style="width: 12%;">Standard</th>
+            <th class="th-right" style="width: 9%;">Verdict</th>
           </tr>
         </thead>
         <tbody id="historyTableBody">
@@ -5232,10 +5282,14 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         const isExplicitSkipped = (m.status === 'SKIPPED' || md.status === 'SKIPPED' || m.decision === 'SKIPPED' || md.decision === 'SKIPPED');
         const isSkipped = isOmitted || isExplicitSkipped;
 
+        const is4p = (modeKey !== 'duel');
         const candShare = isOmitted ? null : (md.cand_share != null ? md.cand_share : (isCurrentActive ? (pool.cand_share || 0) : null));
         const baseShare = isOmitted ? null : (md.base_share != null ? md.base_share : (isCurrentActive ? (pool.base_share || 0) : null));
         const delta = isOmitted ? null : (md.delta != null ? md.delta : (candShare != null && baseShare != null ? (candShare - baseShare) : null));
         const z = isOmitted ? null : (md.z_score != null ? md.z_score : (isCurrentActive ? overallZ : null));
+        const candPts = isOmitted ? null : (md.cand_mean_pts != null ? Number(md.cand_mean_pts) : null);
+        const basePts = isOmitted ? null : (md.base_mean_pts != null ? Number(md.base_mean_pts) : null);
+        const hasPoints = is4p && (candPts != null && basePts != null);
 
         const defaultPoolMax = pool.max_games || (data.run_type === 'pool' ? (data.target_games || 40) : 40);
         const maxGames = md.max_games || defaultPoolMax;
@@ -5266,18 +5320,33 @@ DASHBOARD_HTML = """<!DOCTYPE html>
             completedPoolModes++;
           } else {
             const zNum = Number(z != null ? z : 0);
-            const dNum = Number(delta != null ? delta : 0);
-            if (dNum > 0 && zNum >= 1.645) {
-              statusText = 'BETTER';
-              statusClass = 'better';
-              completedPoolModes++;
-            } else if (zNum <= -1.645 && dNum < 0) {
-              statusText = 'WORSE';
-              statusClass = 'worse';
+            if (is4p) {
+              if (zNum >= 1.645) {
+                statusText = 'BETTER';
+                statusClass = 'better';
+                completedPoolModes++;
+              } else if (zNum <= -1.645) {
+                statusText = 'WORSE';
+                statusClass = 'worse';
+              } else {
+                statusText = 'EQUAL';
+                statusClass = 'equal';
+                completedPoolModes++;
+              }
             } else {
-              statusText = 'EQUAL';
-              statusClass = 'equal';
-              completedPoolModes++;
+              const dNum = Number(delta != null ? delta : 0);
+              if (dNum > 0 && zNum >= 1.645) {
+                statusText = 'BETTER';
+                statusClass = 'better';
+                completedPoolModes++;
+              } else if (zNum <= -1.645 && dNum < 0) {
+                statusText = 'WORSE';
+                statusClass = 'worse';
+              } else {
+                statusText = 'EQUAL';
+                statusClass = 'equal';
+                completedPoolModes++;
+              }
             }
           }
         }
@@ -5303,22 +5372,40 @@ DASHBOARD_HTML = """<!DOCTYPE html>
           ? `${candGames} / ${effMaxGames} · ${baseGames} / ${effMaxGames}`
           : (isSkipped ? '--' : `0 / ${maxGames} · 0 / ${maxGames}`);
 
-        // 3. Win Share: combined "Var: variant% · Base: baseline%" with clear labels
-        const winShareHtml = (gamesActive > 0 && candShare != null && baseShare != null)
-          ? `<span style="font-weight: 700; color: var(--pipeline-green);">Var: ${candShare.toFixed(1)}%</span> <span style="color: var(--pipeline-text-muted);">·</span> <span style="font-weight: 700; color: var(--pipeline-blue);">Base: ${baseShare.toFixed(1)}%</span>`
-          : `<span style="color: var(--pipeline-text-muted);">--</span>`;
-
-        // 4. Delta: variant minus baseline
-        const deltaColor = delta > 0.5 ? 'var(--pipeline-green)' : (delta < -0.5 ? 'var(--pipeline-red)' : 'var(--pipeline-amber)');
-        const deltaText = (gamesActive > 0 && delta != null) ? `${delta > 0 ? '+' : ''}${delta.toFixed(1)}%` : '--';
-
-        // 5. Z-Score
+        // 3. Var and Base Score / Win Share
+        let candText = '--';
+        let baseText = '--';
+        let deltaText = '--';
+        let deltaColor = 'var(--pipeline-text-muted)';
         let zScoreText = '--';
         let zColor = 'var(--pipeline-text-muted)';
+
         if (gamesActive >= 5 && z != null) {
           const zNum = Number(z);
           zScoreText = `${zNum >= 0 ? '+' : ''}${zNum.toFixed(2)}`;
           zColor = zNum >= 1.645 ? 'var(--pipeline-green)' : (zNum <= -1.645 ? 'var(--pipeline-red)' : 'var(--pipeline-amber)');
+        }
+
+        if (gamesActive > 0) {
+          if (is4p) {
+            if (hasPoints) {
+              const deltaPts = candPts - basePts;
+              candText = `${candPts.toFixed(2)} pts <span style="color: var(--pipeline-text-muted); font-size: 0.82em; font-weight: normal;">(${candShare != null ? candShare.toFixed(1) + '%' : '--'})</span>`;
+              baseText = `${basePts.toFixed(2)} pts <span style="color: var(--pipeline-text-muted); font-size: 0.82em; font-weight: normal;">(${baseShare != null ? baseShare.toFixed(1) + '%' : '--'})</span>`;
+              deltaText = `${deltaPts >= 0 ? '+' : ''}${deltaPts.toFixed(2)} pts`;
+              deltaColor = zColor;
+            } else {
+              candText = `<span style="color: var(--pipeline-text-muted); font-style: italic;">pts not recorded</span> <span style="color: var(--pipeline-text-muted); font-size: 0.82em; font-weight: normal;">(${candShare != null ? candShare.toFixed(1) + '%' : '--'})</span>`;
+              baseText = `<span style="color: var(--pipeline-text-muted); font-style: italic;">pts not recorded</span> <span style="color: var(--pipeline-text-muted); font-size: 0.82em; font-weight: normal;">(${baseShare != null ? baseShare.toFixed(1) + '%' : '--'})</span>`;
+              deltaText = '--';
+              deltaColor = 'var(--pipeline-text-muted)';
+            }
+          } else {
+            candText = (candShare != null) ? `${candShare.toFixed(1)}%` : '--';
+            baseText = (baseShare != null) ? `${baseShare.toFixed(1)}%` : '--';
+            deltaText = (delta != null) ? `${delta > 0 ? '+' : ''}${delta.toFixed(1)}%` : '--';
+            deltaColor = delta > 0.5 ? 'var(--pipeline-green)' : (delta < -0.5 ? 'var(--pipeline-red)' : 'var(--pipeline-amber)');
+          }
         }
 
         // 6. Time (Finished: duration, Running: current duration, Not started: "--")
@@ -5336,9 +5423,6 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         }
 
         const rowClass = isCurrentActive ? 'active-running' : '';
-
-        const candText = (gamesActive > 0 && candShare != null) ? `${candShare.toFixed(1)}%` : '--';
-        const baseText = (gamesActive > 0 && baseShare != null) ? `${baseShare.toFixed(1)}%` : '--';
 
         return `
           <tr class="${rowClass}">
@@ -5751,6 +5835,11 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       let zScoreColor = 'var(--pipeline-text-muted)';
       let etaText = '--';
 
+      const is4p = (bm.num_snakes === 4);
+      const candPts = (m.cand_mean_pts != null ? Number(m.cand_mean_pts) : null);
+      const basePts = (m.base_mean_pts != null ? Number(m.base_mean_pts) : null);
+      const hasPoints = is4p && (candPts != null && basePts != null);
+
       if (effectiveStatus === 'RUNNING') {
         scoreVal = (varWS != null) ? `${varWS.toFixed(1)}%` : '--';
         scoreColor = 'var(--pipeline-blue)';
@@ -5772,28 +5861,49 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         etaText = formatDuration(snap.modeElapsed);
       } else if (gamesVal > 0 && ['BETTER', 'EQUAL', 'WORSE', 'PASSED', 'PARITY', 'FAILED'].includes(effectiveStatus)) {
         const ws = (m.win_share != null ? m.win_share : (m.var_win_share != null ? m.var_win_share : varWS));
-        scoreVal = (ws != null) ? `${ws.toFixed(1)}%` : '--';
-        if (effectiveStatus === 'BETTER' || effectiveStatus === 'PASSED') scoreColor = 'var(--pipeline-green)';
-        else if (effectiveStatus === 'EQUAL' || effectiveStatus === 'PARITY') scoreColor = 'var(--pipeline-amber)';
-        else scoreColor = 'var(--pipeline-red)';
 
-        if (ws != null) {
-          const delta = ws - targetVal;
-          deltaText = `${delta > 0 ? '+' : ''}${delta.toFixed(1)}%`;
-          deltaColor = delta > 0.5 ? 'var(--pipeline-green)' : (delta < -0.5 ? 'var(--pipeline-red)' : 'var(--pipeline-amber)');
-        }
+        if (is4p) {
+          if (hasPoints) {
+            const deltaPts = candPts - basePts;
+            scoreVal = `${candPts.toFixed(2)} / ${basePts.toFixed(2)} pts <span style="color: var(--pipeline-text-muted); font-size: 0.82em; font-weight: normal;">(${ws != null ? ws.toFixed(1) + '%' : '--'})</span>`;
+            deltaText = `${deltaPts >= 0 ? '+' : ''}${deltaPts.toFixed(2)} pts`;
+            const zNum = (m.z_score != null) ? Number(m.z_score) : 0.0;
+            zScoreText = (m.z_score != null) ? `${zNum >= 0 ? '+' : ''}${zNum.toFixed(2)}` : '--';
+            zScoreColor = zNum >= 1.645 ? 'var(--pipeline-green)' : (zNum <= -1.645 ? 'var(--pipeline-red)' : 'var(--pipeline-amber)');
+            deltaColor = zScoreColor;
+            scoreColor = zScoreColor;
+          } else {
+            scoreVal = `<span style="color: var(--pipeline-text-muted); font-style: italic;">pts not recorded</span> <span style="color: var(--pipeline-text-muted); font-size: 0.82em; font-weight: normal;">(${ws != null ? ws.toFixed(1) + '%' : '--'})</span>`;
+            deltaText = '--';
+            deltaColor = 'var(--pipeline-text-muted)';
+            zScoreText = '--';
+            zScoreColor = 'var(--pipeline-text-muted)';
+            scoreColor = 'var(--pipeline-text-muted)';
+          }
+        } else {
+          scoreVal = (ws != null) ? `${ws.toFixed(1)}%` : '--';
+          if (effectiveStatus === 'BETTER' || effectiveStatus === 'PASSED') scoreColor = 'var(--pipeline-green)';
+          else if (effectiveStatus === 'EQUAL' || effectiveStatus === 'PARITY') scoreColor = 'var(--pipeline-amber)';
+          else scoreColor = 'var(--pipeline-red)';
 
-        if (m.z_score != null) {
-          const zNum = Number(m.z_score);
-          zScoreText = `${zNum >= 0 ? '+' : ''}${zNum.toFixed(2)}`;
-          zScoreColor = zNum >= 1.645 ? 'var(--pipeline-green)' : (zNum <= -1.645 ? 'var(--pipeline-red)' : 'var(--pipeline-amber)');
-        } else if (gamesVal >= 5 && ws != null) {
-          const p = ws / 100.0;
-          const p0 = targetVal / 100.0;
-          const se = Math.sqrt((p0 * (1.0 - p0)) / gamesVal);
-          const z = se > 0 ? ((p - p0) / se) : 0.0;
-          zScoreText = `${z >= 0 ? '+' : ''}${z.toFixed(2)}`;
-          zScoreColor = z >= 1.645 ? 'var(--pipeline-green)' : (z <= -1.645 ? 'var(--pipeline-red)' : 'var(--pipeline-amber)');
+          if (ws != null) {
+            const delta = ws - targetVal;
+            deltaText = `${delta > 0 ? '+' : ''}${delta.toFixed(1)}%`;
+            deltaColor = delta > 0.5 ? 'var(--pipeline-green)' : (delta < -0.5 ? 'var(--pipeline-red)' : 'var(--pipeline-amber)');
+          }
+
+          if (m.z_score != null) {
+            const zNum = Number(m.z_score);
+            zScoreText = `${zNum >= 0 ? '+' : ''}${zNum.toFixed(2)}`;
+            zScoreColor = zNum >= 1.645 ? 'var(--pipeline-green)' : (zNum <= -1.645 ? 'var(--pipeline-red)' : 'var(--pipeline-amber)');
+          } else if (gamesVal >= 5 && ws != null) {
+            const p = ws / 100.0;
+            const p0 = targetVal / 100.0;
+            const se = Math.sqrt((p0 * (1.0 - p0)) / gamesVal);
+            const z = se > 0 ? ((p - p0) / se) : 0.0;
+            zScoreText = `${z >= 0 ? '+' : ''}${z.toFixed(2)}`;
+            zScoreColor = z >= 1.645 ? 'var(--pipeline-green)' : (z <= -1.645 ? 'var(--pipeline-red)' : 'var(--pipeline-amber)');
+          }
         }
         if (m.duration_sec != null && m.duration_sec > 0) {
           etaText = formatDuration(m.duration_sec);
@@ -5971,20 +6081,54 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     return sources.map(s => `<div class="hist-src-line">${s}</div>`).join('');
   }
 
-  function formatModeStatLine(share, delta, candPts, basePts) {
-    let dSpan = '';
-    if (delta != null && !isNaN(delta)) {
-      const sign = delta >= 0 ? '+' : '';
-      let dCol = 'var(--pipeline-text-muted)';
-      if (delta > 0.5) dCol = 'var(--pipeline-green)';
-      else if (delta < -0.5) dCol = 'var(--pipeline-red)';
-      dSpan = ` <span style="color: ${dCol};">(${sign}${delta.toFixed(1)}%)</span>`;
+  function formatModeStatLine(modeKey, share, delta, candPts, basePts, z) {
+    if (modeKey === 'duel') {
+      let dSpan = '';
+      if (delta != null && !isNaN(delta)) {
+        const sign = delta >= 0 ? '+' : '';
+        let dCol = 'var(--pipeline-text-muted)';
+        if (delta > 0.5) dCol = 'var(--pipeline-green)';
+        else if (delta < -0.5) dCol = 'var(--pipeline-red)';
+        dSpan = ` <span style="color: ${dCol}; font-weight: 600;">(${sign}${delta.toFixed(1)}%)</span>`;
+      }
+      return `<div class="hist-mode-line">${share.toFixed(1)}%${dSpan}</div>`;
     }
-    let ptsSpan = '';
+
+    // 4-player modes (Standard, Royale, Constrictor)
     if (candPts != null && basePts != null && !isNaN(candPts) && !isNaN(basePts)) {
-      ptsSpan = ` <span style="color: var(--pipeline-text-muted); font-size: 0.85em;">[${Number(candPts).toFixed(2)}/${Number(basePts).toFixed(2)}]</span>`;
+      const cPts = Number(candPts);
+      const bPts = Number(basePts);
+      const deltaPts = cPts - bPts;
+      const sign = deltaPts >= 0 ? '+' : '';
+
+      let col = 'var(--pipeline-amber)';
+      if (z != null && !isNaN(z)) {
+        const zNum = Number(z);
+        if (zNum >= 1.645) col = 'var(--pipeline-green)';
+        else if (zNum <= -1.645) col = 'var(--pipeline-red)';
+        else col = 'var(--pipeline-amber)';
+      } else {
+        if (deltaPts > 0.05) col = 'var(--pipeline-green)';
+        else if (deltaPts < -0.05) col = 'var(--pipeline-red)';
+        else col = 'var(--pipeline-amber)';
+      }
+
+      let zStr = '';
+      if (z != null && !isNaN(z)) {
+        const zNum = Number(z);
+        zStr = `, z=${zNum >= 0 ? '+' : ''}${zNum.toFixed(2)}`;
+      }
+
+      const ptsLead = `<span style="color: ${col}; font-weight: 600;">${cPts.toFixed(2)}/${bPts.toFixed(2)}</span> <span style="color: ${col}; font-size: 0.90em;">(${sign}${deltaPts.toFixed(2)}${zStr})</span>`;
+      const diagWs = ` <span style="color: var(--pipeline-text-muted); font-size: 0.85em;">(${share.toFixed(1)}%)</span>`;
+      return `<div class="hist-mode-line">${ptsLead}${diagWs}</div>`;
     }
-    return `<div class="hist-mode-line">${share.toFixed(1)}%${dSpan}${ptsSpan}</div>`;
+
+    // Legacy records with no placement-points fields recorded:
+    // render "pts not recorded" in the points position and show win share as the diagnostic
+    const ptsNotRec = `<span style="color: var(--pipeline-text-muted); font-size: 0.82em;">pts not recorded</span>`;
+    const diagWs = ` <span style="color: var(--pipeline-text-muted); font-size: 0.85em;">(${share.toFixed(1)}%)</span>`;
+    return `<div class="hist-mode-line">${ptsNotRec}${diagWs}</div>`;
   }
 
   function getHistoryMatrixMode(run, modeKey) {
@@ -6000,7 +6144,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
               share: Number(ws),
               delta: Number(ws) - tgt,
               candPts: mItem.cand_mean_pts != null ? Number(mItem.cand_mean_pts) : null,
-              basePts: mItem.base_mean_pts != null ? Number(mItem.base_mean_pts) : null
+              basePts: mItem.base_mean_pts != null ? Number(mItem.base_mean_pts) : null,
+              z: mItem.z_score != null ? Number(mItem.z_score) : null
             };
           }
         }
@@ -6014,7 +6159,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
           share: Number(ws),
           delta: Number(ws) - tgt,
           candPts: run.cand_mean_pts != null ? Number(run.cand_mean_pts) : null,
-          basePts: run.base_mean_pts != null ? Number(run.base_mean_pts) : null
+          basePts: run.base_mean_pts != null ? Number(run.base_mean_pts) : null,
+          z: run.z_score != null ? Number(run.z_score) : null
         };
       }
     }
@@ -6050,7 +6196,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
             share: Number(candWs),
             delta: delta != null ? Number(delta) : 0.0,
             candPts: pItem.cand_mean_pts != null ? Number(pItem.cand_mean_pts) : null,
-            basePts: pItem.base_mean_pts != null ? Number(pItem.base_mean_pts) : null
+            basePts: pItem.base_mean_pts != null ? Number(pItem.base_mean_pts) : null,
+            z: pItem.z_score != null ? Number(pItem.z_score) : null
           };
         }
       }
@@ -6064,10 +6211,10 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     sources.forEach(s => {
       if (s === 'SELF') {
         const st = getHistoryMatrixMode(run, modeKey);
-        if (st) lines.push(formatModeStatLine(st.share, st.delta, st.candPts, st.basePts));
+        if (st) lines.push(formatModeStatLine(modeKey, st.share, st.delta, st.candPts, st.basePts, st.z));
       } else if (s === 'POOL') {
         const st = getHistoryPoolMode(run, modeKey);
-        if (st) lines.push(formatModeStatLine(st.share, st.delta, st.candPts, st.basePts));
+        if (st) lines.push(formatModeStatLine(modeKey, st.share, st.delta, st.candPts, st.basePts, st.z));
       }
     });
     if (!lines.length) return '<span style="color: var(--pipeline-text-muted);">&mdash;</span>';
@@ -6595,6 +6742,11 @@ def render_html_with_state(template_html: str, data: Optional[Dict[str, Any]] = 
 
         pct_done = min(100.0, (g_val / max_g * 100.0)) if max_g > 0 else 0.0
 
+        is_4p = (bm.get("num_snakes") == 4)
+        cand_pts = m.get("cand_mean_pts")
+        base_pts = m.get("base_mean_pts")
+        has_points = is_4p and (cand_pts is not None and base_pts is not None)
+
         if eff_status == "RUNNING":
             score_val = f"{float(var_ws):.1f}%" if var_ws is not None else "--"
             score_color = "var(--pipeline-blue)"
@@ -6612,45 +6764,73 @@ def render_html_with_state(template_html: str, data: Optional[Dict[str, Any]] = 
                 depth_sec = float((depth_data or {}).get("duration_sec", 0.0) or 0.0)
                 mode_elapsed = max(0.0, float(data.get("elapsed_seconds", 0.0) or 0.0) - unit_sec - depth_sec)
             eta_text = format_duration(float(mode_elapsed)) if mode_elapsed > 0 else "0:00"
-        elif g_val > 0 and eff_status in ("BETTER", "EQUAL", "WORSE", "PASSED", "PARITY", "FAILED"):
-            score_val = f"{float(var_ws):.1f}%" if var_ws is not None else "--"
-            score_color = "var(--pipeline-green)" if eff_status in ("BETTER", "PASSED") else ("var(--pipeline-amber)" if eff_status in ("EQUAL", "PARITY") else "var(--pipeline-red)")
-            z_score = m.get("z_score")
-            if z_score is not None:
-                z_score_text = f"{float(z_score):+.2f}"
-            elif g_val >= 5 and var_ws is not None:
-                p = float(var_ws) / 100.0
-                p0 = target_val / 100.0
-                se = math.sqrt((p0 * (1.0 - p0)) / g_val)
-                z = (p - p0) / se if se > 0 else 0.0
-                z_score_text = f"{z:+.2f}"
+            if var_ws is not None:
+                d_val = float(var_ws) - target_val
+                delta_text = f"{d_val:+.1f}%"
+                delta_col = "var(--pipeline-green)" if d_val > 0.5 else ("var(--pipeline-red)" if d_val < -0.5 else "var(--pipeline-amber)")
             else:
-                z_score_text = "--"
+                delta_text = "--"
+                delta_col = "var(--pipeline-text-muted)"
+        elif g_val > 0 and eff_status in ("BETTER", "EQUAL", "WORSE", "PASSED", "PARITY", "FAILED"):
+            if is_4p:
+                if has_points:
+                    delta_pts = float(cand_pts) - float(base_pts)
+                    ws_diag = f' <span style="color: var(--pipeline-text-muted); font-size: 0.82em;">({float(var_ws):.1f}%)</span>' if var_ws is not None else ""
+                    score_val = f"{float(cand_pts):.2f}/{float(base_pts):.2f} pts{ws_diag}"
+                    delta_text = f"{delta_pts:+.2f} pts"
+                    z_score = m.get("z_score")
+                    z_val = float(z_score) if z_score is not None else None
+                    z_score_text = f"{z_val:+.2f}" if z_val is not None else "--"
+                    score_color = "var(--pipeline-green)" if (z_val is not None and z_val >= 1.645) else ("var(--pipeline-red)" if (z_val is not None and z_val <= -1.645) else "var(--pipeline-amber)")
+                    delta_col = score_color
+                else:
+                    ws_diag = f' <span style="color: var(--pipeline-text-muted); font-size: 0.82em;">({float(var_ws):.1f}%)</span>' if var_ws is not None else ""
+                    score_val = f'<span style="color: var(--pipeline-text-muted); font-style: italic;">pts not recorded</span>{ws_diag}'
+                    delta_text = "--"
+                    delta_col = "var(--pipeline-text-muted)"
+                    z_score_text = "--"
+                    score_color = "var(--pipeline-text-muted)"
+            else:
+                score_val = f"{float(var_ws):.1f}%" if var_ws is not None else "--"
+                score_color = "var(--pipeline-green)" if eff_status in ("BETTER", "PASSED") else ("var(--pipeline-amber)" if eff_status in ("EQUAL", "PARITY") else "var(--pipeline-red)")
+                z_score = m.get("z_score")
+                if z_score is not None:
+                    z_score_text = f"{float(z_score):+.2f}"
+                elif g_val >= 5 and var_ws is not None:
+                    p = float(var_ws) / 100.0
+                    p0 = target_val / 100.0
+                    se = math.sqrt((p0 * (1.0 - p0)) / g_val)
+                    z = (p - p0) / se if se > 0 else 0.0
+                    z_score_text = f"{z:+.2f}"
+                else:
+                    z_score_text = "--"
+                if var_ws is not None:
+                    d_val = float(var_ws) - target_val
+                    delta_text = f"{d_val:+.1f}%"
+                    delta_col = "var(--pipeline-green)" if d_val > 0.5 else ("var(--pipeline-red)" if d_val < -0.5 else "var(--pipeline-amber)")
+                else:
+                    delta_text = "--"
+                    delta_col = "var(--pipeline-text-muted)"
             dur = m.get("duration_sec")
             eta_text = format_duration(float(dur)) if (dur and float(dur) > 0) else "--"
         elif eff_status == "SKIPPED":
             score_val = f"{float(var_ws):.1f}%" if (var_ws is not None and g_val > 0) else "--"
             score_color = "var(--pipeline-text-muted)"
             z_score_text = "--"
+            delta_text = "--"
+            delta_col = "var(--pipeline-text-muted)"
             eta_text = "--"
         else:
             score_val = "--"
             score_color = "var(--pipeline-text-main)"
             z_score_text = "--"
+            delta_text = "--"
+            delta_col = "var(--pipeline-text-muted)"
             eta_text = "--"
 
         status_badge = f'<span class="status-chip status-chip-{eff_status.lower()} matrix-col-status matrix-status-{eff_status.lower()}">{eff_status}</span>'
         row_class = "active-running" if is_curr else ""
         z_color = "var(--pipeline-green)" if z_score_text != "--" and float(z_score_text) >= 1.645 else ("var(--pipeline-red)" if z_score_text != "--" and float(z_score_text) <= -1.645 else ("var(--pipeline-amber)" if z_score_text != "--" else "var(--pipeline-text-muted)"))
-
-        if eff_status != "SKIPPED" and var_ws is not None and g_val > 0:
-            d_val = float(var_ws) - target_val
-            d_sign = "+" if d_val > 0 else ""
-            delta_text = f"{d_sign}{d_val:.1f}%"
-            delta_col = "var(--pipeline-green)" if d_val > 0.5 else ("var(--pipeline-red)" if d_val < -0.5 else "var(--pipeline-amber)")
-        else:
-            delta_text = "--"
-            delta_col = "var(--pipeline-text-muted)"
 
         games_display = "--" if (eff_status == "SKIPPED" and g_val == 0) else f"{g_val} / {max_g}"
 
