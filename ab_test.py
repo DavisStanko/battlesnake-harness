@@ -672,6 +672,9 @@ def simulate_single_game(
     base_depths: List[int] = []
     var_depths: List[int] = []
 
+    if hasattr(_strategy_variant, "reset_elim_placement_decision_changes"):
+        _strategy_variant.reset_elim_placement_decision_changes()
+
     while turn < max_turns:
         if len(snakes) == 0:
             winner = "DRAW"
@@ -795,6 +798,11 @@ def simulate_single_game(
 
     duration_ms = (time.perf_counter() - t_game_start) * 1000.0
     var_search_depths = [d for d in var_depths if d != 99]
+    var_elim_changes = (
+        _strategy_variant.get_elim_placement_decision_changes()
+        if hasattr(_strategy_variant, "get_elim_placement_decision_changes")
+        else 0
+    )
     return {
         "game": game_num,
         "seed": seed,
@@ -807,6 +815,7 @@ def simulate_single_game(
         "var_placement_pts": var_placement_pts,
         "var_book_hits": sum(1 for d in var_depths if d == 99),
         "var_total_moves": len(var_depths),
+        "var_elim_decision_changes": var_elim_changes,
     }
 
 
@@ -990,6 +999,8 @@ def simulate_single_pool_game(
     winner = None
     tied_snakes: List[str] = []
     eval_depths: List[int] = []
+    if hasattr(eval_strategy, "reset_elim_placement_decision_changes"):
+        eval_strategy.reset_elim_placement_decision_changes()
 
     while turn < max_turns:
         if len(snakes) == 0:
@@ -1158,6 +1169,11 @@ def simulate_single_pool_game(
         if num_snakes == 4
         else None
     )
+    eval_elim_changes = (
+        eval_strategy.get_elim_placement_decision_changes()
+        if hasattr(eval_strategy, "get_elim_placement_decision_changes")
+        else 0
+    )
     return {
         "game_num": game_num,
         "seed": seed,
@@ -1170,6 +1186,7 @@ def simulate_single_pool_game(
         "placement_pts": eval_placement_pts,
         "book_hits": sum(1 for d in eval_depths if d == 99),
         "total_moves": len(eval_depths),
+        "elim_decision_changes": eval_elim_changes,
     }
 
 
@@ -1733,6 +1750,9 @@ def print_matrix_summary(
     else:
         matrix_status_note = "Regression confirmed in one or more modes"
     print(f"Final Matrix Decision:  {overall_recommendation} ({matrix_status_note})")
+    total_elim_changes = sum(m.get("total_elim_decision_changes", 0) for m in matrix_results)
+    if total_elim_changes > 0:
+        print(f"Total Root Elim Decision Changes: {total_elim_changes}")
     print(f"History File:           {history_path}")
     if depth_results:
         from harness.depth_test import format_depth_markdown_table
@@ -1933,7 +1953,13 @@ def _run_single_mode_simulation(
                             snakes_stats[s_id]["losses"] += 1
                     winner_label = f"Winner: {STRATEGY_BASELINE}"
 
-                dash_client.update_game(g_num, res["seed"], winner, turns=turns)
+                dash_client.update_game(
+                    g_num,
+                    res["seed"],
+                    winner,
+                    turns=turns,
+                    cand_placement_pts=res.get("var_placement_pts"),
+                )
 
                 var_w = snakes_stats[STRATEGY_VARIANT]["wins"]
                 var_d = snakes_stats[STRATEGY_VARIANT]["draws"]
@@ -2156,6 +2182,10 @@ def _run_single_mode_simulation(
         hit_pct = (mode_var_book_hits / mode_var_moves) * 100.0
         print(f"  [Book Telemetry - {mode_name}] Candidate Book Hits: {mode_var_book_hits}/{mode_var_moves} ({hit_pct:.1f}%)", flush=True)
 
+    mode_var_elim_changes = sum(r.get("var_elim_decision_changes", 0) for r in rows)
+    if mode_var_elim_changes > 0:
+        print(f"  [Elim Placement Decisions - {mode_name}] Root decision changes: {mode_var_elim_changes}", flush=True)
+
     return {
         "mode": mode,
         "name": mode_name,
@@ -2179,6 +2209,7 @@ def _run_single_mode_simulation(
         "cand_mean_pts": cand_mean_pts_final,
         "base_mean_pts": base_mean_pts_final,
         "delta_pts": round(delta_pts_final, 2) if delta_pts_final is not None else None,
+        "total_elim_decision_changes": mode_var_elim_changes,
     }
 
 
@@ -3098,6 +3129,8 @@ def execute_pool_evaluation_round(
                             opponents=res["opponents"],
                             turns=max(cand_res.get("turns", 0), base_res.get("turns", 0)),
                             round_label=round_label,
+                            cand_placement_pts=cand_res.get("placement_pts"),
+                            base_placement_pts=base_res.get("placement_pts"),
                         )
         else:
             _pool_worker_init(pool_snakes, variant_module, baseline_module)
@@ -3130,6 +3163,8 @@ def execute_pool_evaluation_round(
                         opponents=res["opponents"],
                         turns=max(cand_res.get("turns", 0), base_res.get("turns", 0)),
                         round_label=round_label,
+                        cand_placement_pts=cand_res.get("placement_pts"),
+                        base_placement_pts=base_res.get("placement_pts"),
                     )
 
         mode_results.sort(key=lambda r: r["game_num"])
