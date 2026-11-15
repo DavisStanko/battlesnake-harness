@@ -502,6 +502,114 @@ class TestBattlesnakeSimulator(unittest.TestCase):
         self.assertEqual(new_snakes[0]["length"], 5)
         self.assertEqual(new_board["eliminated_snakes"][0]["id"], "s2")
 
+    def test_constrictor_replay_growth_matches_recorded_games(self):
+        """
+        Regression test for Constrictor growth timing.
+        Replays recorded Constrictor games through simulate_turn and asserts per-turn
+        equality of every snake's body coordinates and length against the recording.
+        Verifies:
+        - Turn 0->1: initial 3-segment stacked tail unspools (length remains 3 at turn 1).
+        - Turn 1->2+: tail does not recede; length increases by 1 each turn thereafter.
+        """
+        import glob
+        import json
+
+        games_dir = os.path.join(os.path.dirname(__file__), "..", "constrictor_games")
+        game_files = sorted(glob.glob(os.path.join(games_dir, "*.json")))[:5]
+        self.assertGreaterEqual(len(game_files), 5, f"Expected at least 5 games, found {len(game_files)}")
+
+        def get_frame_snakes(frame, turn_idx):
+            snakes = []
+            for s in frame.get("Snakes", []):
+                death = s.get("Death")
+                if death is not None and int(death.get("Turn", 999)) < turn_idx:
+                    continue
+                raw_body = s.get("Body", [])
+                if not raw_body:
+                    continue
+                body = [{"x": p["X"], "y": p["Y"]} for p in raw_body]
+                snakes.append({
+                    "id": str(s.get("ID", "")),
+                    "name": str(s.get("Name", "")),
+                    "health": int(s.get("Health", 100)),
+                    "body": body,
+                    "head": body[0],
+                    "length": len(body),
+                })
+            return snakes
+
+        def get_move(p1, p2):
+            dx = p2["x"] - p1["x"]
+            dy = p2["y"] - p1["y"]
+            if dx == 1 and dy == 0:
+                return "right"
+            if dx == -1 and dy == 0:
+                return "left"
+            if dx == 0 and dy == 1:
+                return "up"
+            if dx == 0 and dy == -1:
+                return "down"
+            return "up"
+
+        for g_idx, g_path in enumerate(game_files):
+            with open(g_path, "r") as f:
+                replay = json.load(f)
+            frames = replay.get("frames", [])
+            width = int(replay.get("game", {}).get("width", 11))
+            height = int(replay.get("game", {}).get("height", 11))
+
+            curr_snakes = get_frame_snakes(frames[0], 0)
+            curr_board = {
+                "width": width,
+                "height": height,
+                "food": [],
+                "hazards": [],
+                "snakes": curr_snakes,
+                "turn": 0,
+            }
+
+            for t in range(len(frames) - 1):
+                actual_next_snakes = get_frame_snakes(frames[t + 1], t + 1)
+                actual_map = {s["id"]: s for s in actual_next_snakes}
+                curr_map = {s["id"]: s for s in curr_snakes}
+
+                moves = {}
+                for sid, cs in curr_map.items():
+                    if sid in actual_map:
+                        moves[sid] = get_move(cs["head"], actual_map[sid]["head"])
+                    else:
+                        for s_raw in frames[t + 1].get("Snakes", []):
+                            if str(s_raw.get("ID")) == sid and s_raw.get("Body"):
+                                moves[sid] = get_move(
+                                    cs["head"],
+                                    {"x": s_raw["Body"][0]["X"], "y": s_raw["Body"][0]["Y"]},
+                                )
+                                break
+                        if sid not in moves:
+                            moves[sid] = "up"
+
+                new_board, new_snakes = simulate_turn(
+                    curr_board, curr_snakes, moves, constrictor=True, return_all_snakes=True
+                )
+
+                for sim_s in new_snakes:
+                    sid = sim_s["id"]
+                    if sid in actual_map:
+                        act_s = actual_map[sid]
+                        self.assertEqual(
+                            sim_s["length"],
+                            act_s["length"],
+                            f"Game {os.path.basename(g_path)} Turn {t+1}: Snake {sid} length mismatch",
+                        )
+                        self.assertEqual(
+                            sim_s["body"],
+                            act_s["body"],
+                            f"Game {os.path.basename(g_path)} Turn {t+1}: Snake {sid} body mismatch",
+                        )
+
+                curr_snakes = [s for s in new_snakes if s["id"] in actual_map]
+                curr_board = new_board
+
 
 if __name__ == "__main__":
     unittest.main()
