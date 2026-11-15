@@ -2245,7 +2245,6 @@ def parse_selected_modes(raw_modes: str) -> List[Dict[str, Any]]:
         "4p": "standard",
     }
 
-    selected_modes = []
     seen = set()
     for token in tokens:
         canon = alias_map.get(token, token)
@@ -2253,10 +2252,11 @@ def parse_selected_modes(raw_modes: str) -> List[Dict[str, Any]]:
         if matching is None:
             valid_names = ", ".join([m["mode"] for m in MODES_MATRIX] + list(alias_map.keys()) + ["all", "multi"])
             sys.exit(f"[!] Error: Unknown game mode '{token}'. Valid options: {valid_names}")
-        if canon not in seen:
-            seen.add(canon)
-            selected_modes.append(matching)
+        seen.add(canon)
 
+    # Always preserve canonical MODES_MATRIX order (fastest to slowest: Constrictor -> Royale -> Duel -> Standard)
+    # to minimize execution time on early rejections
+    selected_modes = [m for m in MODES_MATRIX if m["mode"] in seen]
     if not selected_modes:
         return list(MODES_MATRIX)
     return selected_modes

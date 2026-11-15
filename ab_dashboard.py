@@ -640,14 +640,12 @@ def derive_status_pill(data: Optional[Dict[str, Any]], current_time: Optional[fl
     if "/" in norm_target and "PARITY" in norm_target:
         norm_target = "PARITY"
 
-    # (a) runner_alive true and last_game_time under 120 seconds old -> RUNNING (blue)
+    # (a) runner_alive true, or status RUNNING, or stop_type IN_PROGRESS -> RUNNING (blue)
     runner_alive = bool(data.get("runner_alive", False))
-    now_sec = current_time if current_time is not None else time.time()
-    last_game_time = float(data.get("last_game_time") or 0.0)
-    last_game_age = max(0.0, now_sec - last_game_time) if last_game_time > 0 else 0.0
-    is_under_120 = (last_game_time <= 0 or last_game_age < 120.0)
+    status_val = str(data.get("status") or "").strip().upper()
+    stop_type_val = str(data.get("stop_type") or "").strip().upper()
 
-    if runner_alive and is_under_120:
+    if runner_alive or status_val == "RUNNING" or stop_type_val == "IN_PROGRESS":
         return ("RUNNING", "running", True)
 
     # (b) stop_type DISCONNECTED or FAILED, or status TEST_FAILURE -> WORSE (red)
@@ -890,7 +888,10 @@ def render_depth_mode_summary_rows(depth_data: Optional[Dict[str, Any]], active_
 def render_pool_modes_rows(pool_data: Optional[Dict[str, Any]], is_running: bool = False, run_type: str = "self", active_modes: Optional[Set[str]] = None) -> str:
     """Pre-render the 4 mode rows for Zoo Pool Gate."""
     pool = pool_data or {}
-    raw_modes = pool.get("mode_results") or pool.get("modes") or pool.get("mode_stats") or {}
+    if isinstance(pool, list):
+        raw_modes = pool
+    else:
+        raw_modes = pool.get("mode_results") or pool.get("modes") or pool.get("mode_stats") or {}
     mode_map = {}
     if isinstance(raw_modes, list):
         for item in raw_modes:
@@ -959,7 +960,10 @@ def render_pool_modes_rows(pool_data: Optional[Dict[str, Any]], is_running: bool
                 st_class = "equal"
                 st_text = "EQUAL"
 
-        games_text = "--" if is_omitted else (f"{games} / {pm.get('max_games', 40)}" if games > 0 else "--")
+        dur = pm.get("duration_sec")
+        dur_text = format_duration(float(dur)) if (dur and float(dur) > 0) else "--"
+
+        games_text = "--" if is_omitted else (f"{games} / {pm.get('max_games', 50)}" if games > 0 else "--")
 
         rows.append(f'''
                   <tr>
@@ -969,6 +973,7 @@ def render_pool_modes_rows(pool_data: Optional[Dict[str, Any]], is_running: bool
                     <td class="td-right" style="font-weight: 700; color: var(--pipeline-blue);">{base_text}</td>
                     <td class="td-right" style="font-weight: 700; color: {d_col};">{d_text}</td>
                     <td class="td-right" style="font-weight: 600; color: {z_col};">{z_text}</td>
+                    <td class="td-right" style="color: var(--pipeline-text-muted); font-size: 0.82rem;" id="pool-eta-{mkey}">{dur_text}</td>
                     <td class="td-right"><span class="status-chip status-chip-{st_class} matrix-col-status matrix-status-{st_class}">{st_text}</span></td>
                   </tr>''')
     return "".join(rows)
@@ -2079,7 +2084,7 @@ class DashboardState:
                 c_mean = payload.get("cand_mean_pts")
                 b_mean = payload.get("base_mean_pts")
 
-                if self.matrix_progress:
+                if getattr(self, "run_type", "self") == "pool" and self.matrix_progress:
                     for item in self.matrix_progress:
                         if item.get("mode") == m_mode:
                             item["status"] = status
@@ -2126,6 +2131,17 @@ class DashboardState:
                 if dur is not None:
                     mode_entry["duration_sec"] = dur
                 modes_dict[m_mode] = mode_entry
+                self.pool_data["total_games"] = sum(int(m.get("games") or m.get("cand_games") or 0) for m in modes_dict.values())
+                mode_decs = [str(m.get("decision") or m.get("status") or "").upper() for m in modes_dict.values() if isinstance(m, dict)]
+                if any(d in ("FAILED", "REVERT", "WORSE") for d in mode_decs):
+                    self.pool_data["decision"] = "REVERT"
+                    self.pool_data["status"] = "WORSE"
+                elif all(d in ("KEEP", "BETTER") for d in mode_decs) and mode_decs:
+                    self.pool_data["decision"] = "KEEP"
+                    self.pool_data["status"] = "BETTER"
+                elif all(d in ("PARITY", "EQUAL", "KEEP", "BETTER", "PASSED") for d in mode_decs) and mode_decs:
+                    self.pool_data["decision"] = "PARITY"
+                    self.pool_data["status"] = "EQUAL"
                 if payload.get("opponents"):
                     self.pool_data["opponents"] = payload.get("opponents")
             elif action == "update_depth_position":
@@ -4233,6 +4249,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                     <th class="th-right">Base Score</th>
                     <th class="th-right">Δ (Delta)</th>
                     <th class="th-right">Z-Score</th>
+                    <th class="th-right">Time</th>
                     <th class="th-right">Status</th>
                   </tr>
                 </thead>
@@ -4264,7 +4281,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                   <tr>
                     <th class="th-left">Mode</th>
                     <th class="th-right">Games</th>
-                    <th class="th-right">Score</th>
+                    <th class="th-right">Var Score</th>
+                    <th class="th-right">Base Score</th>
                     <th class="th-right">Δ (Delta)</th>
                     <th class="th-right">Z-Score</th>
                     <th class="th-right">Time</th>
@@ -5292,7 +5310,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     ];
 
     if (poolModesBody) {
-      let rawModes = pool.mode_results || pool.modes || pool.mode_stats || {};
+      let rawModes = Array.isArray(pool) ? pool : (pool.mode_results || pool.modes || pool.mode_stats || {});
       const modeDataMap = {};
       if (Array.isArray(rawModes)) {
         rawModes.forEach(item => {
@@ -5338,11 +5356,12 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         const basePts = isOmitted ? null : (md.base_mean_pts != null ? Number(md.base_mean_pts) : null);
         const hasPoints = is4p && (candPts != null && basePts != null);
 
-        const defaultPoolMax = pool.max_games || (data.run_type === 'pool' ? (data.target_games || 40) : 40);
+        const poolGamesTarget = Number(data.pool_games_per_mode) || Number(pool.games_per_mode) || 50;
+        const defaultPoolMax = pool.max_games || (data.run_type === 'pool' ? (data.target_games || poolGamesTarget) : poolGamesTarget);
         const maxGames = md.max_games || defaultPoolMax;
         const candGames = isOmitted ? 0 : (md.cand_games != null ? md.cand_games : (isCurrentActive ? (pool.cand_games != null ? pool.cand_games : (md.games != null ? md.games : 0)) : (md.games != null ? md.games : 0)));
         const baseGames = isOmitted ? 0 : (md.base_games != null ? md.base_games : (isCurrentActive ? (pool.base_games != null ? pool.base_games : (md.games != null ? md.games : 0)) : (md.games != null ? md.games : 0)));
-        const gamesActive = Math.max(candGames, baseGames);
+        const gamesActive = Math.min(candGames, baseGames);
 
         let statusClass = 'queued';
         let statusText = 'QUEUED';
@@ -5416,8 +5435,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
           totalPoolMax += effMaxGames;
         }
         const gamesText = (gamesActive > 0)
-          ? `${candGames} / ${effMaxGames} · ${baseGames} / ${effMaxGames}`
-          : (isSkipped ? '--' : `0 / ${maxGames} · 0 / ${maxGames}`);
+          ? `${gamesActive} / ${effMaxGames}`
+          : (isSkipped ? '--' : `0 / ${maxGames}`);
 
         // 3. Var and Base Score / Win Share
         let candText = '--';
@@ -5479,17 +5498,13 @@ DASHBOARD_HTML = """<!DOCTYPE html>
             <td class="td-right" style="font-weight: 700; color: var(--pipeline-blue);">${baseText}</td>
             <td class="td-right" style="font-weight: 700; color: ${(gamesActive > 0 && delta != null) ? deltaColor : 'var(--pipeline-text-muted)'};">${deltaText}</td>
             <td class="td-right" style="font-weight: 600; color: ${zColor};">${zScoreText}</td>
+            <td class="td-right" style="color: var(--pipeline-text-muted); font-size: 0.82rem;" id="pool-eta-${modeKey}">${etaText}</td>
             <td class="td-right"><span class="status-chip status-chip-${statusClass} matrix-col-status matrix-status-${statusClass}">${statusText}</span></td>
           </tr>
         `;
       }).join('');
 
       setHTML(poolModesBody, rowsHtml);
-
-      const hasPoolGames = (pool.total_games && pool.total_games > 0) || isPoolRunning || (totalPoolPlayed > 0);
-      if (!hasPoolGames && !isEmpty) {
-        setHTML(poolModesBody, '<tr><td colspan="7" class="empty-cell" style="padding: 1.5rem; color: var(--pipeline-text-muted);">No pool games yet</td></tr>');
-      }
     }
 
   }
@@ -5668,7 +5683,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         poolStatus = derivePoolStatus();
         poolDur = poolDurSec ? formatSeconds(poolDurSec) : '--';
       }
-    } else if (pool.total_games && pool.total_games > 0) {
+    } else if ((pool.total_games && pool.total_games > 0) || sumPoolModesSec > 0 || (pool.modes && Object.keys(pool.modes).length > 0)) {
       poolStatus = derivePoolStatus();
       poolDur = poolDurSec ? formatSeconds(poolDurSec) : '--';
     } else {
@@ -5681,6 +5696,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     const matrixList = (runType === 'pool') ? (data.self_play_matrix || []) : (data.matrix_progress || []);
     const hasSelfProgress = (data.self_play_matrix && data.self_play_matrix.length > 0) || (runType === 'self' && (data.matrix_progress && data.matrix_progress.length > 0));
     const completedModes = matrixList.filter(m => ['BETTER', 'EQUAL', 'WORSE', 'PASSED', 'PARITY', 'FAILED', 'SKIPPED'].includes(m.status)).length;
+    const totalMatrixGames = matrixList.reduce((acc, m) => acc + (Number(m.games || m.total_played) || 0), 0) + ((runType === 'self' && isRunning) ? (data.total_played || 0) : 0);
+    const selfActuallyRan = (totalMatrixGames > 0) || (data.matrix_duration_sec != null && data.matrix_duration_sec > 0);
     let selfDur = '--';
     const sumMatrixSec = matrixList.reduce((acc, m) => acc + (m.duration_sec || 0), 0);
 
@@ -5691,8 +5708,9 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       ? data.matrix_duration_sec
       : (data.matrix_elapsed_seconds != null ? data.matrix_elapsed_seconds : Math.max(0, (data.elapsed_seconds || 0) - unitTestSec - depthSec - poolSec));
 
-    if (isEmpty) {
+    if (isEmpty || (!selfActuallyRan && !isRunning)) {
       selfStatus = 'QUEUED';
+      selfDur = '--';
     } else if (isAborted && interruptedStage === 'self') {
       selfStatus = 'WORSE';
       autoSelectStage('self');
@@ -5758,7 +5776,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         selfStatus = 'QUEUED';
         selfDur = '--';
       } else if (selfStatus === 'RUNNING') {
-        if (pool.total_games && pool.total_games > 0) {
+        const hasCompletedPool = (pool.total_games && pool.total_games > 0) || (sumPoolModesSec > 0) || (pool.modes && Object.keys(pool.modes).length > 0);
+        if (hasCompletedPool) {
           poolStatus = derivePoolStatus();
           poolDur = poolDurSec ? formatSeconds(poolDurSec) : '--';
         }
@@ -5874,8 +5893,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       const maxGames = isCompleted ? gamesVal : (m.max_games || bm.max_games || 200);
       const targetVal = bm.target_share;
 
-      let scoreVal = '--';
-      let scoreColor = 'var(--pipeline-text-main)';
+      let candText = '--';
+      let baseText = '--';
       let deltaText = '--';
       let deltaColor = 'var(--pipeline-text-muted)';
       let zScoreText = '--';
@@ -5899,15 +5918,10 @@ DASHBOARD_HTML = """<!DOCTYPE html>
             const cPts = Number(liveCandPts);
             const bPts = Number(liveBasePts);
             const deltaPts = cPts - bPts;
-            scoreVal = `${cPts.toFixed(2)} / ${bPts.toFixed(2)} pts`;
-            scoreColor = 'var(--pipeline-blue)';
+            candText = `${cPts.toFixed(2)} pts`;
+            baseText = `${bPts.toFixed(2)} pts`;
             deltaText = `${deltaPts >= 0 ? '+' : ''}${deltaPts.toFixed(2)} pts`;
             deltaColor = 'var(--pipeline-blue)';
-          } else {
-            scoreVal = '--';
-            scoreColor = 'var(--pipeline-blue)';
-            deltaText = '--';
-            deltaColor = 'var(--pipeline-text-muted)';
           }
           if (played >= 5 && liveCandPts != null) {
             const se = 0.816 / Math.sqrt(played);
@@ -5916,9 +5930,9 @@ DASHBOARD_HTML = """<!DOCTYPE html>
             zScoreColor = z >= 1.645 ? 'var(--pipeline-green)' : (z <= -1.645 ? 'var(--pipeline-red)' : 'var(--pipeline-amber)');
           }
         } else {
-          scoreVal = (varWS != null) ? `${varWS.toFixed(1)}%` : '--';
-          scoreColor = 'var(--pipeline-blue)';
           if (varWS != null) {
+            candText = `${varWS.toFixed(1)}%`;
+            baseText = `${(100.0 - varWS).toFixed(1)}%`;
             const delta = varWS - targetVal;
             deltaText = `${delta > 0 ? '+' : ''}${delta.toFixed(1)}%`;
             deltaColor = delta > 0.5 ? 'var(--pipeline-green)' : (delta < -0.5 ? 'var(--pipeline-red)' : 'var(--pipeline-amber)');
@@ -5940,29 +5954,19 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         if (is4p) {
           if (hasPoints) {
             const deltaPts = candPts - basePts;
-            scoreVal = `${candPts.toFixed(2)} / ${basePts.toFixed(2)} pts`;
+            candText = `${candPts.toFixed(2)} pts`;
+            baseText = `${basePts.toFixed(2)} pts`;
             deltaText = `${deltaPts >= 0 ? '+' : ''}${deltaPts.toFixed(2)} pts`;
             const zNum = (m.z_score != null) ? Number(m.z_score) : 0.0;
             zScoreText = (m.z_score != null) ? `${zNum >= 0 ? '+' : ''}${zNum.toFixed(2)}` : '--';
             zScoreColor = zNum >= 1.645 ? 'var(--pipeline-green)' : (zNum <= -1.645 ? 'var(--pipeline-red)' : 'var(--pipeline-amber)');
             deltaColor = zScoreColor;
-            scoreColor = zScoreColor;
-          } else {
-            scoreVal = '--';
-            deltaText = '--';
-            deltaColor = 'var(--pipeline-text-muted)';
-            zScoreText = '--';
-            zScoreColor = 'var(--pipeline-text-muted)';
-            scoreColor = 'var(--pipeline-text-muted)';
           }
         } else {
-          scoreVal = (ws != null) ? `${ws.toFixed(1)}%` : '--';
-          if (effectiveStatus === 'BETTER' || effectiveStatus === 'PASSED') scoreColor = 'var(--pipeline-green)';
-          else if (effectiveStatus === 'EQUAL' || effectiveStatus === 'PARITY') scoreColor = 'var(--pipeline-amber)';
-          else scoreColor = 'var(--pipeline-red)';
-
           if (ws != null) {
-            const delta = ws - targetVal;
+            candText = `${Number(ws).toFixed(1)}%`;
+            baseText = `${(100.0 - Number(ws)).toFixed(1)}%`;
+            const delta = Number(ws) - targetVal;
             deltaText = `${delta > 0 ? '+' : ''}${delta.toFixed(1)}%`;
             deltaColor = delta > 0.5 ? 'var(--pipeline-green)' : (delta < -0.5 ? 'var(--pipeline-red)' : 'var(--pipeline-amber)');
           }
@@ -5972,7 +5976,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
             zScoreText = `${zNum >= 0 ? '+' : ''}${zNum.toFixed(2)}`;
             zScoreColor = zNum >= 1.645 ? 'var(--pipeline-green)' : (zNum <= -1.645 ? 'var(--pipeline-red)' : 'var(--pipeline-amber)');
           } else if (gamesVal >= 5 && ws != null) {
-            const p = ws / 100.0;
+            const p = Number(ws) / 100.0;
             const p0 = targetVal / 100.0;
             const se = Math.sqrt((p0 * (1.0 - p0)) / gamesVal);
             const z = se > 0 ? ((p - p0) / se) : 0.0;
@@ -5986,21 +5990,18 @@ DASHBOARD_HTML = """<!DOCTYPE html>
           etaText = '--';
         }
       } else if (effectiveStatus === 'SKIPPED') {
-        scoreVal = (gamesVal > 0 && m.win_share != null) ? `${Number(m.win_share).toFixed(1)}%` : '--';
-        scoreColor = 'var(--pipeline-text-muted)';
         if (gamesVal > 0 && m.win_share != null) {
+          candText = `${Number(m.win_share).toFixed(1)}%`;
+          baseText = `${(100.0 - Number(m.win_share)).toFixed(1)}%`;
           const delta = Number(m.win_share) - targetVal;
           deltaText = `${delta > 0 ? '+' : ''}${delta.toFixed(1)}%`;
           deltaColor = delta > 0.5 ? 'var(--pipeline-green)' : (delta < -0.5 ? 'var(--pipeline-red)' : 'var(--pipeline-amber)');
-        } else {
-          deltaText = '--';
-          deltaColor = 'var(--pipeline-text-muted)';
         }
         zScoreText = '--';
         etaText = '--';
       } else {
-        scoreVal = '--';
-        scoreColor = 'var(--pipeline-text-muted)';
+        candText = '--';
+        baseText = '--';
         deltaText = '--';
         deltaColor = 'var(--pipeline-text-muted)';
         zScoreText = '--';
@@ -6012,12 +6013,11 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 
       return `
         <tr class="${rowClass}">
-          <td class="td-left" style="font-weight: 700; color: var(--pipeline-text-main);">
-            <span>${bm.name}</span>
-          </td>
+          <td class="td-left" style="font-weight: 700; color: var(--pipeline-text-main);">${bm.name}</td>
           <td class="td-right" style="font-weight: 700;">${gamesText}</td>
-          <td class="td-right" style="font-weight: 700; color: ${scoreColor}; font-size: 0.92rem;">${scoreVal}</td>
-          <td class="td-right" style="font-weight: 700; color: ${deltaColor};">${deltaText}</td>
+          <td class="td-right" style="font-weight: 700; color: var(--pipeline-green);">${candText}</td>
+          <td class="td-right" style="font-weight: 700; color: var(--pipeline-blue);">${baseText}</td>
+          <td class="td-right" style="font-weight: 700; color: ${(gamesVal > 0 && deltaText !== '--') ? deltaColor : 'var(--pipeline-text-muted)'};">${deltaText}</td>
           <td class="td-right" style="font-weight: 600; color: ${zScoreColor};">${zScoreText}</td>
           <td class="td-right" style="color: var(--pipeline-text-muted); font-size: 0.82rem;" id="matrix-eta-${modeKey}">${etaText}</td>
           <td class="td-right">${statusBadge}</td>
@@ -6496,11 +6496,6 @@ DASHBOARD_HTML = """<!DOCTYPE html>
           let normTarget = (rawTarget != null) ? String(rawTarget).trim().toUpperCase() : '';
           if (normTarget.includes('/') && normTarget.includes('PARITY')) normTarget = 'PARITY';
 
-          const nowSec = Date.now() / 1000;
-          const lastGameTime = data.last_game_time ? Number(data.last_game_time) : 0;
-          const lastGameAge = lastGameTime > 0 ? Math.max(0, nowSec - lastGameTime) : 0;
-          const isUnder120 = (lastGameTime <= 0 || lastGameAge < 120);
-
           const stopType = (data.stop_type || '').toUpperCase().trim();
           const statusVal = (data.status || '').toUpperCase().trim();
           const rec = (data.recommendation || '').toUpperCase().trim();
@@ -6508,8 +6503,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
           let chipText = 'IDLE';
           let chipClass = 'idle';
 
-          // (a) runner_alive true and last_game_time under 120 seconds old -> RUNNING (blue)
-          if (data.runner_alive === true && isUnder120) {
+          // (a) runner_alive true, or status RUNNING, or stop_type IN_PROGRESS -> RUNNING (blue)
+          if (data.runner_alive === true || statusVal === 'RUNNING' || stopType === 'IN_PROGRESS') {
             chipText = 'RUNNING';
             chipClass = 'running';
           }
@@ -6817,50 +6812,66 @@ def render_html_with_state(template_html: str, data: Optional[Dict[str, Any]] = 
         base_pts = m.get("base_mean_pts")
         has_points = is_4p and (cand_pts is not None and base_pts is not None)
 
+        cand_text = "--"
+        base_text = "--"
+        delta_text = "--"
+        delta_col = "var(--pipeline-text-muted)"
+        z_score_text = "--"
+        eta_text = "--"
+
         if eff_status == "RUNNING":
-            score_val = f"{float(var_ws):.1f}%" if var_ws is not None else "--"
-            score_color = "var(--pipeline-blue)"
-            if played >= 5 and var_ws is not None:
-                p = float(var_ws) / 100.0
-                p0 = target_val / 100.0
-                se = math.sqrt((p0 * (1.0 - p0)) / played)
-                z = (p - p0) / se if se > 0 else 0.0
-                z_score_text = f"{z:+.2f}"
+            if is_4p:
+                live_cand_pts = var_data.get("cand_mean_pts") if data.get("variant") else m.get("cand_mean_pts")
+                live_base_pts = var_data.get("base_mean_pts") if data.get("variant") else m.get("base_mean_pts")
+                if live_cand_pts is not None and live_base_pts is not None:
+                    cPts = float(live_cand_pts)
+                    bPts = float(live_base_pts)
+                    delta_pts = cPts - bPts
+                    cand_text = f"{cPts:.2f} pts"
+                    base_text = f"{bPts:.2f} pts"
+                    delta_text = f"{delta_pts:+.2f} pts"
+                    delta_col = "var(--pipeline-blue)"
+                if played >= 5 and live_cand_pts is not None:
+                    se = 0.816 / math.sqrt(played)
+                    z = (float(live_cand_pts) - 1.50) / se
+                    z_score_text = f"{z:+.2f}"
             else:
-                z_score_text = "--"
+                if var_ws is not None:
+                    cand_text = f"{float(var_ws):.1f}%"
+                    base_text = f"{100.0 - float(var_ws):.1f}%"
+                    d_val = float(var_ws) - target_val
+                    delta_text = f"{d_val:+.1f}%"
+                    delta_col = "var(--pipeline-green)" if d_val > 0.5 else ("var(--pipeline-red)" if d_val < -0.5 else "var(--pipeline-amber)")
+                if played >= 5 and var_ws is not None:
+                    p = float(var_ws) / 100.0
+                    p0 = target_val / 100.0
+                    se = math.sqrt((p0 * (1.0 - p0)) / played)
+                    z = (p - p0) / se if se > 0 else 0.0
+                    z_score_text = f"{z:+.2f}"
             mode_elapsed = data.get("mode_elapsed_seconds")
             if not mode_elapsed:
                 unit_sec = float((unit_data or {}).get("duration_sec", 0.0) or 0.0)
                 depth_sec = float((depth_data or {}).get("duration_sec", 0.0) or 0.0)
                 mode_elapsed = max(0.0, float(data.get("elapsed_seconds", 0.0) or 0.0) - unit_sec - depth_sec)
             eta_text = format_duration(float(mode_elapsed)) if mode_elapsed > 0 else "0:00"
-            if var_ws is not None:
-                d_val = float(var_ws) - target_val
-                delta_text = f"{d_val:+.1f}%"
-                delta_col = "var(--pipeline-green)" if d_val > 0.5 else ("var(--pipeline-red)" if d_val < -0.5 else "var(--pipeline-amber)")
-            else:
-                delta_text = "--"
-                delta_col = "var(--pipeline-text-muted)"
         elif g_val > 0 and eff_status in ("BETTER", "EQUAL", "WORSE", "PASSED", "PARITY", "FAILED"):
             if is_4p:
                 if has_points:
                     delta_pts = float(cand_pts) - float(base_pts)
-                    score_val = f"{float(cand_pts):.2f}/{float(base_pts):.2f} pts"
+                    cand_text = f"{float(cand_pts):.2f} pts"
+                    base_text = f"{float(base_pts):.2f} pts"
                     delta_text = f"{delta_pts:+.2f} pts"
                     z_score = m.get("z_score")
                     z_val = float(z_score) if z_score is not None else None
                     z_score_text = f"{z_val:+.2f}" if z_val is not None else "--"
-                    score_color = "var(--pipeline-green)" if (z_val is not None and z_val >= 1.645) else ("var(--pipeline-red)" if (z_val is not None and z_val <= -1.645) else "var(--pipeline-amber)")
-                    delta_col = score_color
-                else:
-                    score_val = "--"
-                    delta_text = "--"
-                    delta_col = "var(--pipeline-text-muted)"
-                    z_score_text = "--"
-                    score_color = "var(--pipeline-text-muted)"
+                    delta_col = "var(--pipeline-green)" if (z_val is not None and z_val >= 1.645) else ("var(--pipeline-red)" if (z_val is not None and z_val <= -1.645) else "var(--pipeline-amber)")
             else:
-                score_val = f"{float(var_ws):.1f}%" if var_ws is not None else "--"
-                score_color = "var(--pipeline-green)" if eff_status in ("BETTER", "PASSED") else ("var(--pipeline-amber)" if eff_status in ("EQUAL", "PARITY") else "var(--pipeline-red)")
+                if var_ws is not None:
+                    cand_text = f"{float(var_ws):.1f}%"
+                    base_text = f"{100.0 - float(var_ws):.1f}%"
+                    d_val = float(var_ws) - target_val
+                    delta_text = f"{d_val:+.1f}%"
+                    delta_col = "var(--pipeline-green)" if d_val > 0.5 else ("var(--pipeline-red)" if d_val < -0.5 else "var(--pipeline-amber)")
                 z_score = m.get("z_score")
                 if z_score is not None:
                     z_score_text = f"{float(z_score):+.2f}"
@@ -6870,31 +6881,17 @@ def render_html_with_state(template_html: str, data: Optional[Dict[str, Any]] = 
                     se = math.sqrt((p0 * (1.0 - p0)) / g_val)
                     z = (p - p0) / se if se > 0 else 0.0
                     z_score_text = f"{z:+.2f}"
-                else:
-                    z_score_text = "--"
-                if var_ws is not None:
-                    d_val = float(var_ws) - target_val
-                    delta_text = f"{d_val:+.1f}%"
-                    delta_col = "var(--pipeline-green)" if d_val > 0.5 else ("var(--pipeline-red)" if d_val < -0.5 else "var(--pipeline-amber)")
-                else:
-                    delta_text = "--"
-                    delta_col = "var(--pipeline-text-muted)"
             dur = m.get("duration_sec")
             eta_text = format_duration(float(dur)) if (dur and float(dur) > 0) else "--"
         elif eff_status == "SKIPPED":
-            score_val = f"{float(var_ws):.1f}%" if (var_ws is not None and g_val > 0) else "--"
-            score_color = "var(--pipeline-text-muted)"
-            z_score_text = "--"
-            delta_text = "--"
-            delta_col = "var(--pipeline-text-muted)"
-            eta_text = "--"
-        else:
-            score_val = "--"
-            score_color = "var(--pipeline-text-main)"
-            z_score_text = "--"
-            delta_text = "--"
-            delta_col = "var(--pipeline-text-muted)"
-            eta_text = "--"
+            if var_ws is not None and g_val > 0:
+                cand_text = f"{float(var_ws):.1f}%"
+                base_text = f"{100.0 - float(var_ws):.1f}%"
+                d_val = float(var_ws) - target_val
+                delta_text = f"{d_val:+.1f}%"
+                delta_col = "var(--pipeline-green)" if d_val > 0.5 else ("var(--pipeline-red)" if d_val < -0.5 else "var(--pipeline-amber)")
+            dur = m.get("duration_sec")
+            eta_text = format_duration(float(dur)) if (dur and float(dur) > 0) else "--"
 
         status_badge = f'<span class="status-chip status-chip-{eff_status.lower()} matrix-col-status matrix-status-{eff_status.lower()}">{eff_status}</span>'
         row_class = "active-running" if is_curr else ""
@@ -6904,11 +6901,10 @@ def render_html_with_state(template_html: str, data: Optional[Dict[str, Any]] = 
 
         rows.append(f'''
         <tr class="{row_class}">
-          <td class="td-left" style="font-weight: 700; color: var(--pipeline-text-main);">
-            <span>{bm["name"]}</span>
-          </td>
+          <td class="td-left" style="font-weight: 700; color: var(--pipeline-text-main);">{bm["name"]}</td>
           <td class="td-right" style="font-weight: 700;">{games_display}</td>
-          <td class="td-right" style="font-weight: 700; color: {score_color}; font-size: 0.92rem;">{score_val}</td>
+          <td class="td-right" style="font-weight: 700; color: var(--pipeline-green);">{cand_text}</td>
+          <td class="td-right" style="font-weight: 700; color: var(--pipeline-blue);">{base_text}</td>
           <td class="td-right" style="font-weight: 700; color: {delta_col};">{delta_text}</td>
           <td class="td-right" style="font-weight: 600; color: {z_color};">{z_score_text}</td>
           <td class="td-right" style="color: var(--pipeline-text-muted); font-size: 0.82rem;" id="matrix-eta-{mkey}">{eta_text}</td>
@@ -6975,7 +6971,7 @@ def render_html_with_state(template_html: str, data: Optional[Dict[str, Any]] = 
         p_max = pm.get("max_games") or pool_data.get("max_games") or (40 if run_type == "pool" else 40)
         cand_g = pm.get("cand_games") if pm.get("cand_games") is not None else (played if is_curr_pool else (pm.get("games") or 0))
         base_g = pm.get("base_games") if pm.get("base_games") is not None else (played if is_curr_pool else (pm.get("games") or 0))
-        active_g = max(cand_g, base_g)
+        active_g = min(cand_g, base_g)
 
         p_dec = pm.get("decision")
         if is_curr_pool:
@@ -7163,6 +7159,9 @@ def render_html_with_state(template_html: str, data: Optional[Dict[str, Any]] = 
         return "equal", "EQUAL"
 
     def py_derive_matrix_status(m_list, r_rec, s_stop):
+        matrix_played = sum(int(m.get("games") or m.get("total_played") or 0) for m in (m_list or []))
+        if matrix_played == 0 and not matrix_dur_val:
+            return "pending", "QUEUED"
         if interrupted_stage == "self":
             if r_rec in ("REVERT", "REJECT", "WORSE") or s_stop in ("REVERT", "FAILED", "DISCONNECTED"):
                 return "worse", "WORSE"
@@ -7193,6 +7192,15 @@ def render_html_with_state(template_html: str, data: Optional[Dict[str, Any]] = 
             return "better", "BETTER"
         if p_dec in ("PARITY", "EQUAL"):
             return "equal", "EQUAL"
+        p_modes = p_data.get("modes") or {}
+        if isinstance(p_modes, dict) and p_modes:
+            mode_decs = [str(m.get("decision") or m.get("status") or "").upper() for m in p_modes.values() if isinstance(m, dict)]
+            if any(d in ("FAILED", "REVERT", "WORSE") for d in mode_decs):
+                return "worse", "WORSE"
+            if all(d in ("KEEP", "BETTER") for d in mode_decs) and mode_decs:
+                return "better", "BETTER"
+            if all(d in ("PARITY", "EQUAL", "KEEP", "BETTER", "PASSED") for d in mode_decs) and mode_decs:
+                return "equal", "EQUAL"
         p_delta = p_data.get("delta")
         if p_delta is None and (p_data.get("cand_share") is not None and p_data.get("base_share") is not None):
             p_delta = float(p_data["cand_share"]) - float(p_data["base_share"])
@@ -7251,7 +7259,8 @@ def render_html_with_state(template_html: str, data: Optional[Dict[str, Any]] = 
             depth_status_clean, depth_status_text = py_derive_depth_status(depth_data)
             sum_p_sec = sum(float(m.get("duration_sec", 0.0) or 0.0) for m in (pool_data.get("modes") or {}).values()) if isinstance(pool_data.get("modes"), dict) else 0.0
             eff_p_sec = pool_dur_val or sum_p_sec
-            if (pool_data.get("total_games") or 0) > 0:
+            has_pool = (pool_data.get("total_games") or 0) > 0 or bool(pool_data.get("modes")) or bool(pool_data.get("mode_results")) or (eff_p_sec and float(eff_p_sec) > 0)
+            if has_pool:
                 pool_rail_class, pool_rail_status = py_derive_pool_status(pool_data, rec)
                 pool_dur_str = format_duration(float(eff_p_sec)) if eff_p_sec > 0 else "--"
             else:
@@ -7298,7 +7307,8 @@ def render_html_with_state(template_html: str, data: Optional[Dict[str, Any]] = 
             matrix_dur_str = format_duration(float(matrix_dur_val)) if matrix_dur_val else elapsed_str
             sum_p_sec = sum(float(m.get("duration_sec", 0.0) or 0.0) for m in (pool_data.get("modes") or {}).values()) if isinstance(pool_data.get("modes"), dict) else 0.0
             eff_p_sec = pool_dur_val or sum_p_sec
-            if (pool_data.get("total_games") or 0) > 0:
+            has_pool = (pool_data.get("total_games") or 0) > 0 or bool(pool_data.get("modes")) or bool(pool_data.get("mode_results")) or (eff_p_sec and float(eff_p_sec) > 0)
+            if has_pool:
                 pool_rail_class, pool_rail_status = py_derive_pool_status(pool_data, rec)
                 pool_dur_str = format_duration(float(eff_p_sec)) if eff_p_sec > 0 else "--"
             else:
@@ -7337,11 +7347,18 @@ def render_html_with_state(template_html: str, data: Optional[Dict[str, Any]] = 
             pool_rail_class, pool_rail_status = py_derive_pool_status(pool_data, rec)
             pool_dur_str = format_duration(float(pool_dur_val)) if pool_dur_val else elapsed_str
         else:
-            matrix_rail_class, matrix_rail_status = py_derive_matrix_status(matrix_list, rec, data.get("stop_type"))
-            matrix_dur_str = format_duration(float(matrix_dur_val)) if matrix_dur_val else elapsed_str
+            sum_m_played = sum(int(m.get("games") or m.get("total_played") or 0) for m in matrix_list)
+            if sum_m_played > 0 or (matrix_dur_val and float(matrix_dur_val) > 0):
+                matrix_rail_class, matrix_rail_status = py_derive_matrix_status(matrix_list, rec, data.get("stop_type"))
+                matrix_dur_str = format_duration(float(matrix_dur_val)) if matrix_dur_val else elapsed_str
+            else:
+                matrix_rail_class = "pending"
+                matrix_rail_status = "QUEUED"
+                matrix_dur_str = "--"
             sum_p_sec = sum(float(m.get("duration_sec", 0.0) or 0.0) for m in (pool_data.get("modes") or {}).values()) if isinstance(pool_data.get("modes"), dict) else 0.0
             eff_p_sec = pool_dur_val or sum_p_sec
-            if (pool_data.get("total_games") or 0) > 0:
+            has_pool = (pool_data.get("total_games") or 0) > 0 or bool(pool_data.get("modes")) or bool(pool_data.get("mode_results")) or (eff_p_sec and float(eff_p_sec) > 0)
+            if has_pool:
                 pool_rail_class, pool_rail_status = py_derive_pool_status(pool_data, rec)
                 pool_dur_str = format_duration(float(eff_p_sec)) if eff_p_sec > 0 else "--"
             else:
