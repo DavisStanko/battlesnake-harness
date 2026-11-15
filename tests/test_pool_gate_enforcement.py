@@ -261,12 +261,19 @@ class TestPoolGateEnforcement(unittest.TestCase):
     @patch("ab_test.print_matrix_summary")
     @patch("ab_test.append_results_ledger")
     @patch("ab_test.run_pool_stage")
-    def test_rule3_bug_fix_completes_without_pool(
+    def test_rule3_bug_fix_runs_pool_unconditionally(
         self, mock_pool_stage, mock_ledger, mock_summary, mock_depth, mock_unit, mock_dash_fn
     ):
-        """A Rule 3 BUG FIX target completes at MATRIX_COMPLETE without calling pool."""
+        """Under Rule 3, all 4 stages (including Stage 3 Zoo Pool) execute unconditionally for BUG FIX."""
         mock_dash = MagicMock()
         mock_dash_fn.return_value = mock_dash
+        mock_pool_stage.return_value = {
+            "success": True,
+            "overall_pass": True,
+            "decision": "KEEP",
+            "opponents": [],
+            "pool_data": {},
+        }
 
         parity_result = {
             "mode": "standard",
@@ -301,7 +308,7 @@ class TestPoolGateEnforcement(unittest.TestCase):
                     skip_smoke=True,
                 )
 
-        mock_pool_stage.assert_not_called()
+        mock_pool_stage.assert_called_once()
 
         history_file = self.temp_dir / "ab_results" / "ab_history.json"
         self.assertTrue(history_file.exists())

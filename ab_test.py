@@ -43,7 +43,7 @@ import signal
 import subprocess
 import sys
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Sequence
 
 # Ensure harness and project root are on sys.path
 HARNESS_DIR = Path(__file__).resolve().parent
@@ -511,6 +511,45 @@ def _build_game_state(
     return state
 
 
+def compute_placement_points(
+    graded_id: str,
+    all_snake_ids: Sequence[str],
+    elimination_turns: Dict[str, int],
+) -> float:
+    """Computes placement points for graded_id in a 4-player game (0.0 to 3.0).
+
+    Per opponent:
+    - 1.0 if opponent eliminated before our snake
+    - 0.5 if opponent eliminated on the same turn as our snake
+    - 0.0 if opponent outlived our snake (or survived while our snake died)
+    """
+    if len(all_snake_ids) != 4:
+        return 0.0
+    pts = 0.0
+    t_graded = elimination_turns.get(graded_id)
+    for opp_id in all_snake_ids:
+        if opp_id == graded_id:
+            continue
+        t_opp = elimination_turns.get(opp_id)
+        if t_graded is None:
+            # Graded snake survived to game end
+            if t_opp is not None:
+                pts += 1.0
+            else:
+                pts += 0.5
+        else:
+            # Graded snake was eliminated at turn t_graded
+            if t_opp is None:
+                pts += 0.0
+            elif t_opp < t_graded:
+                pts += 1.0
+            elif t_opp == t_graded:
+                pts += 0.5
+            else:
+                pts += 0.0
+    return pts
+
+
 def simulate_single_game(
     game_num: int,
     seed: int,
@@ -524,6 +563,8 @@ def simulate_single_game(
     constrictor = mode in ("constrictor", "wrapped-constrictor")
 
     board, snakes, rng = _setup_initial_board(seed, game_num=game_num, num_snakes=num_snakes, mode=mode)
+    all_snake_ids = [s["id"] for s in snakes]
+    elimination_turns: Dict[str, int] = {}
     turn = 0
     winner = None
     tied_snakes: List[str] = []
@@ -593,6 +634,10 @@ def simulate_single_game(
 
         board, snakes = simulate_turn(board, snakes, moves, wrap=wrap, constrictor=constrictor, hazard_damage=14)
         turn += 1
+        surviving_ids = {s["id"] for s in snakes}
+        for s_id in last_alive_snakes:
+            if s_id not in surviving_ids:
+                elimination_turns[s_id] = turn
 
         if len(snakes) == 1:
             winner = snakes[0]["id"]
@@ -641,7 +686,14 @@ def simulate_single_game(
         winner = "DRAW"
         tied_snakes = [s["id"] for s in snakes]
 
+    var_placement_pts = (
+        compute_placement_points(STRATEGY_VARIANT, all_snake_ids, elimination_turns)
+        if num_snakes == 4
+        else None
+    )
+
     duration_ms = (time.perf_counter() - t_game_start) * 1000.0
+    var_search_depths = [d for d in var_depths if d != 99]
     return {
         "game": game_num,
         "seed": seed,
@@ -650,7 +702,10 @@ def simulate_single_game(
         "turns": turn,
         "duration_ms": round(duration_ms, 2),
         "base_avg_depth": round(sum(base_depths) / len(base_depths), 2) if base_depths else 0.0,
-        "var_avg_depth": round(sum(var_depths) / len(var_depths), 2) if var_depths else 0.0,
+        "var_avg_depth": round(sum(var_search_depths) / len(var_search_depths), 2) if var_search_depths else (round(sum(var_depths) / len(var_depths), 2) if var_depths else 0.0),
+        "var_placement_pts": var_placement_pts,
+        "var_book_hits": sum(1 for d in var_depths if d == 99),
+        "var_total_moves": len(var_depths),
     }
 
 
@@ -808,6 +863,8 @@ def simulate_single_pool_game(
         num_snakes=num_snakes,
         mode=mode,
     )
+    all_snake_ids = [s["id"] for s in snakes]
+    elimination_turns: Dict[str, int] = {}
 
     # Initial /start calls on turn 0
     for sn in snakes:
@@ -831,6 +888,7 @@ def simulate_single_pool_game(
     turn = 1
     winner = None
     tied_snakes: List[str] = []
+    eval_depths: List[int] = []
 
     while turn < max_turns:
         if len(snakes) == 0:
@@ -899,6 +957,7 @@ def simulate_single_pool_game(
                     eval_move, _ = _run_timed_move(
                         eval_strategy.choose_move, eval_game_state, wrap=wrap, constrictor=constrictor
                     )
+                    eval_depths.append(getattr(eval_strategy, "LAST_SEARCH_DEPTH", 0))
 
                 for fut in concurrent.futures.as_completed(future_to_snake):
                     sn_id = future_to_snake[fut]
@@ -920,6 +979,7 @@ def simulate_single_pool_game(
                 eval_move, _ = _run_timed_move(
                     eval_strategy.choose_move, eval_game_state, wrap=wrap, constrictor=constrictor
                 )
+                eval_depths.append(getattr(eval_strategy, "LAST_SEARCH_DEPTH", 0))
 
         for sn in ordered_snakes:
             s_id = sn["id"]
@@ -931,6 +991,10 @@ def simulate_single_pool_game(
 
         board, snakes = simulate_turn(board, snakes, moves, wrap=wrap, constrictor=constrictor, hazard_damage=14)
         turn += 1
+        surviving_ids = {s["id"] for s in snakes}
+        for s_id in last_alive_snakes:
+            if s_id not in surviving_ids:
+                elimination_turns[s_id] = turn
 
         if len(snakes) == 1:
             winner = snakes[0]["id"]
@@ -988,6 +1052,11 @@ def simulate_single_pool_game(
         won = False
 
     duration_ms = (time.perf_counter() - t_game_start) * 1000.0
+    eval_placement_pts = (
+        compute_placement_points(eval_id, all_snake_ids, elimination_turns)
+        if num_snakes == 4
+        else None
+    )
     return {
         "game_num": game_num,
         "seed": seed,
@@ -997,6 +1066,9 @@ def simulate_single_pool_game(
         "score": score,
         "turns": turn,
         "duration_ms": round(duration_ms, 2),
+        "placement_pts": eval_placement_pts,
+        "book_hits": sum(1 for d in eval_depths if d == 99),
+        "total_moves": len(eval_depths),
     }
 
 
@@ -1512,8 +1584,8 @@ def print_matrix_summary(
     history_path: Path,
     depth_results: Optional[dict] = None,
 ) -> None:
-    sep = "=" * 76
-    sub_sep = "-" * 76
+    sep = "=" * 88
+    sub_sep = "-" * 88
     throughput = (total_games / total_wall_sec) if total_wall_sec > 0 else 0.0
 
     print()
@@ -1525,7 +1597,7 @@ def print_matrix_summary(
     print(f"Total Elapsed Time:     {total_wall_sec:.2f}s ({throughput:.3f} games/sec)")
     print(f"Matrix Status:          {overall_stop_reason}")
     print()
-    print(f"{'Mode':<16} {'Snakes':>6} {'Games':>7} {'Win Share':>10} {'Target':>8} {'Depth (V/B)':>13} {'Result':>12}")
+    print(f"{'Mode':<14} {'Snakes':>6} {'Games':>7} {'Win Share':>10} {'Points (V/B)':>13} {'Target':>8} {'Depth (V/B)':>13} {'Result':>12}")
     print(sub_sep)
     for m in matrix_results:
         if m.get("stop_type") == "USER_SKIPPED":
@@ -1544,7 +1616,11 @@ def print_matrix_summary(
         vd = m.get("var_avg_depth", 0.0)
         bd = m.get("base_avg_depth", 0.0)
         depth_str = f"{vd:.1f}/{bd:.1f}" if (vd > 0 or bd > 0) else "N/A"
-        print(f"{name:<16} {snakes:>6} {games:>7} {ws:>9.1f}% {target:>7.1f}% {depth_str:>13} {res_badge:>12}")
+        if snakes == 4 and m.get("cand_mean_pts") is not None and m.get("base_mean_pts") is not None:
+            pts_str = f"{m['cand_mean_pts']:.2f}/{m['base_mean_pts']:.2f}"
+        else:
+            pts_str = "N/A"
+        print(f"{name:<14} {snakes:>6} {games:>7} {ws:>9.1f}% {pts_str:>13} {target:>7.1f}% {depth_str:>13} {res_badge:>12}")
     print(sub_sep)
     print()
     if overall_recommendation == "KEEP":
@@ -1628,6 +1704,9 @@ def _run_single_mode_simulation(
         rows = list(resume_mode_state.get("rows", []))
         total_var_depth = float(resume_mode_state.get("total_var_depth", 0.0))
         total_base_depth = float(resume_mode_state.get("total_base_depth", 0.0))
+        total_var_placement_pts = float(resume_mode_state.get("total_var_placement_pts", 0.0))
+        if total_var_placement_pts == 0.0 and rows:
+            total_var_placement_pts = sum(float(r.get("var_placement_pts", 0.0)) for r in rows if r.get("var_placement_pts") is not None)
         completed_games = {r["game"] for r in rows}
         if completed_games:
             remaining_games = [i for i in range(1, max_games + 1) if i not in completed_games]
@@ -1642,6 +1721,7 @@ def _run_single_mode_simulation(
         total_played = 0
         total_var_depth = 0.0
         total_base_depth = 0.0
+        total_var_placement_pts = 0.0
         rows = []
         snakes_stats = {
             STRATEGY_VARIANT: {"wins": 0, "losses": 0, "draws": 0},
@@ -1761,8 +1841,12 @@ def _run_single_mode_simulation(
 
                 total_var_depth += res.get("var_avg_depth", 0.0)
                 total_base_depth += res.get("base_avg_depth", 0.0)
+                if res.get("var_placement_pts") is not None:
+                    total_var_placement_pts += float(res["var_placement_pts"])
                 var_d_avg = (total_var_depth / total_played) if total_played else 0.0
                 base_d_avg = (total_base_depth / total_played) if total_played else 0.0
+                cand_mean_pts = (total_var_placement_pts / total_played) if total_played else 0.0
+                base_mean_pts = 2.0 - (cand_mean_pts / 3.0)
 
                 if num_snakes == 4:
                     lead_vs_parity = var_win_share - 25.0
@@ -1773,7 +1857,7 @@ def _run_single_mode_simulation(
                     base_win_share = (base_pts / total_played * 100.0) if total_played else 75.0
                     print(
                         f"    Game {total_played:>3}/{max_games} (Sim #{g_num:>3}) -> {winner_label:<20} "
-                        f"({turns:>3} turns, {dur_ms:>5.0f}ms) | Var Share: {var_win_share:>5.1f}% ({lead_str}) [Var: {var_win_share:.1f}% vs Base Team: {base_win_share:.1f}%] | Depth: V {var_d_avg:.1f} vs B {base_d_avg:.1f}"
+                        f"({turns:>3} turns, {dur_ms:>5.0f}ms) | Var Share: {var_win_share:>5.1f}% ({lead_str}) [Var: {var_win_share:.1f}% vs Base Team: {base_win_share:.1f}%] | Pts: V {cand_mean_pts:.2f} vs B {base_mean_pts:.2f} | Depth: V {var_d_avg:.1f} vs B {base_d_avg:.1f}"
                     )
                 else:
                     base_w = results[STRATEGY_BASELINE]["wins"]
@@ -1795,6 +1879,7 @@ def _run_single_mode_simulation(
                         rows=rows,
                         total_var_depth=total_var_depth,
                         total_base_depth=total_base_depth,
+                        total_var_placement_pts=total_var_placement_pts,
                         csv_path=str(csv_path),
                     )
 
@@ -1838,6 +1923,7 @@ def _run_single_mode_simulation(
                     rows=rows,
                     total_var_depth=total_var_depth,
                     total_base_depth=total_base_depth,
+                    total_var_placement_pts=total_var_placement_pts,
                     csv_path=str(csv_path),
                 )
             active_pool.terminate()
@@ -1862,7 +1948,7 @@ def _run_single_mode_simulation(
     # Export CSV results
     rows.sort(key=lambda r: r["game"])
     with open(csv_path, "w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=["game", "seed", "winner", "turns", "duration_ms"], extrasaction="ignore")
+        writer = csv.DictWriter(f, fieldnames=["game", "seed", "winner", "turns", "duration_ms", "var_placement_pts"], extrasaction="ignore")
         writer.writeheader()
         writer.writerows(rows)
 
@@ -1909,6 +1995,15 @@ def _run_single_mode_simulation(
             se=se_final,
         )
 
+    cand_mean_pts_final = round(total_var_placement_pts / total_played, 2) if (num_snakes == 4 and total_played > 0) else None
+    base_mean_pts_final = round(2.0 - (cand_mean_pts_final / 3.0), 2) if cand_mean_pts_final is not None else None
+
+    mode_var_book_hits = sum(r.get("var_book_hits", 0) for r in rows)
+    mode_var_moves = sum(r.get("var_total_moves", 0) for r in rows)
+    if mode_var_moves > 0:
+        hit_pct = (mode_var_book_hits / mode_var_moves) * 100.0
+        print(f"  [Book Telemetry - {mode_name}] Candidate Book Hits: {mode_var_book_hits}/{mode_var_moves} ({hit_pct:.1f}%)", flush=True)
+
     return {
         "mode": mode,
         "name": mode_name,
@@ -1929,6 +2024,8 @@ def _run_single_mode_simulation(
         "duration_sec": duration_sec,
         "csv_path": str(csv_path),
         "rows": rows,
+        "cand_mean_pts": cand_mean_pts_final,
+        "base_mean_pts": base_mean_pts_final,
     }
 
 
@@ -2246,6 +2343,7 @@ def run_ab_test_engine(
         rows: list,
         total_var_depth: float,
         total_base_depth: float,
+        total_var_placement_pts: float = 0.0,
         csv_path: str = "",
     ) -> None:
         checkpoint_data["current_mode_state"] = {
@@ -2257,6 +2355,7 @@ def run_ab_test_engine(
             "rows": list(rows),
             "total_var_depth": total_var_depth,
             "total_base_depth": total_base_depth,
+            "total_var_placement_pts": total_var_placement_pts,
             "csv_path": csv_path,
         }
         save_checkpoint(results_dir, checkpoint_data)
@@ -2399,7 +2498,14 @@ def run_ab_test_engine(
                     pool_modes=pool_mode_stats,
                     opponents=pool_stage_res.get("opponents", []),
                 )
-            pool_delta_per_mode = ", ".join([f"{m['mode']}: {m['delta']:+.1f}% (z={m['z_score']:+.2f})" for m in pool_mode_stats])
+            pool_deltas = []
+            for m in pool_mode_stats:
+                d = f"{m['mode']}: {m['delta']:+.1f}% (z={m['z_score']:+.2f}"
+                if m.get("cand_mean_pts") is not None and m.get("base_mean_pts") is not None:
+                    d += f", pts {m['cand_mean_pts']:.2f}/{m['base_mean_pts']:.2f}"
+                d += ")"
+                pool_deltas.append(d)
+            pool_delta_per_mode = ", ".join(pool_deltas)
             ledger_path = append_results_ledger(
                 description=desc,
                 self_play_delta="",
@@ -2555,6 +2661,8 @@ def run_ab_test_engine(
             matrix_progress[idx]["reason"] = res["stop_reason"]
             matrix_progress[idx]["duration_sec"] = res["duration_sec"]
             matrix_progress[idx]["z_score"] = res.get("z_score")
+            matrix_progress[idx]["cand_mean_pts"] = res.get("cand_mean_pts")
+            matrix_progress[idx]["base_mean_pts"] = res.get("base_mean_pts")
             dash_client.update_matrix(matrix_progress)
 
             # Early stoppage: ONLY halt remaining matrix modes if a regression is confirmed (REVERT)
@@ -2626,10 +2734,12 @@ def run_ab_test_engine(
 
         clear_checkpoint(results_dir)
 
-        self_play_deltas = [
-            f"{r['mode']}: {r['var_win_share'] - r['target_share']:+.1f}%"
-            for r in matrix_results
-        ]
+        self_play_deltas = []
+        for r in matrix_results:
+            d = f"{r['mode']}: {r['var_win_share'] - r['target_share']:+.1f}%"
+            if r.get("num_snakes") == 4 and r.get("cand_mean_pts") is not None and r.get("base_mean_pts") is not None:
+                d += f" (pts {r['cand_mean_pts']:.2f}/{r['base_mean_pts']:.2f})"
+            self_play_deltas.append(d)
         append_results_ledger(
             description=desc,
             self_play_delta=", ".join(self_play_deltas),
@@ -2664,15 +2774,21 @@ def run_ab_test_engine(
         return
 
     # ── Stage 4 Self-Play Completion: Acceptance / Verdict Evaluation ──
-    self_play_deltas = [
-        f"{r['mode']}: {r['var_win_share'] - r['target_share']:+.1f}%"
-        for r in matrix_results
-    ]
+    self_play_deltas = []
+    for r in matrix_results:
+        d = f"{r['mode']}: {r['var_win_share'] - r['target_share']:+.1f}%"
+        if r.get("num_snakes") == 4 and r.get("cand_mean_pts") is not None and r.get("base_mean_pts") is not None:
+            d += f" (pts {r['cand_mean_pts']:.2f}/{r['base_mean_pts']:.2f})"
+        self_play_deltas.append(d)
+
     pool_mode_stats = (pool_stage_res.get("pool_data") if pool_stage_res else None) or checkpoint_data.get("pool_data") or []
-    pool_deltas = [
-        f"{m['mode']}: {m['delta']:+.1f}% (z={m['z_score']:+.2f})"
-        for m in pool_mode_stats
-    ]
+    pool_deltas = []
+    for m in pool_mode_stats:
+        d = f"{m['mode']}: {m['delta']:+.1f}% (z={m['z_score']:+.2f}"
+        if m.get("cand_mean_pts") is not None and m.get("base_mean_pts") is not None:
+            d += f", pts {m['cand_mean_pts']:.2f}/{m['base_mean_pts']:.2f}"
+        d += ")"
+        pool_deltas.append(d)
 
     if target in ("EVAL_IMPROVEMENT", "IMPROVEMENT"):
         if keep_modes:
@@ -2869,6 +2985,15 @@ def execute_pool_evaluation_round(
         base_win_share = (base_total / N) * 100.0 if N > 0 else 0.0
         delta = cand_win_share - base_win_share
 
+        if num_snakes == 4:
+            cand_pts_list = [r["cand"]["placement_pts"] for r in mode_results if r["cand"].get("placement_pts") is not None]
+            base_pts_list = [r["base"]["placement_pts"] for r in mode_results if r["base"].get("placement_pts") is not None]
+            cand_mean_pts = round(sum(cand_pts_list) / len(cand_pts_list), 2) if cand_pts_list else None
+            base_mean_pts = round(sum(base_pts_list) / len(base_pts_list), 2) if base_pts_list else None
+        else:
+            cand_mean_pts = None
+            base_mean_pts = None
+
         diffs = [r["diff"] for r in mode_results]
         mean_d = sum(diffs) / N if N > 0 else 0.0
         if N > 1:
@@ -2936,6 +3061,8 @@ def execute_pool_evaluation_round(
             "z_score": z_score,
             "decision": decision,
             "duration_sec": t_mode_elapsed,
+            "cand_mean_pts": cand_mean_pts,
+            "base_mean_pts": base_mean_pts,
         })
 
         if dash_client is not None:
@@ -2953,7 +3080,15 @@ def execute_pool_evaluation_round(
                 duration_sec=t_mode_elapsed,
                 opponents=mode_opp_list,
                 round_label=round_label,
+                cand_mean_pts=cand_mean_pts,
+                base_mean_pts=base_mean_pts,
             )
+
+        cand_book_hits = sum(r["cand"].get("book_hits", 0) for r in mode_results)
+        cand_moves = sum(r["cand"].get("total_moves", 0) for r in mode_results)
+        if cand_moves > 0:
+            hit_pct = (cand_book_hits / cand_moves) * 100.0
+            print(f"  [Book Telemetry - {round_label} - {m_name}] Candidate Book Hits: {cand_book_hits}/{cand_moves} ({hit_pct:.1f}%)", flush=True)
 
     all_opp_stats: Dict[str, Dict[str, Any]] = {}
     for r in all_games:
@@ -3273,16 +3408,24 @@ def run_pool_benchmark(
     print("\n" + "=" * 80)
     print("                         POOL EVALUATION SUMMARY")
     print("=" * 80)
-    print(f"  {'Mode':<18s} {'Games':>6s} {'Candidate':>11s} {'Baseline':>11s} {'Delta (Δ)':>11s} {'Paired z':>10s} {'Decision':>10s}")
-    print("  " + "-" * 76)
+    print(f"  {'Mode':<18s} {'Games':>6s} {'Candidate':>10s} {'Baseline':>10s} {'Delta (Δ)':>10s} {'Points (C/B)':>13s} {'Paired z':>9s} {'Decision':>10s}")
+    print("  " + "-" * 88)
     for m in all_mode_stats:
-        print(f"  {m['name']:<18s} {m['games']:6d} {m['cand_win_share']:10.1f}% {m['base_win_share']:10.1f}% {m['delta']:+10.1f}% {m['z_score']:+9.2f} {m['decision']:>10s}")
+        pts_str = f"{m['cand_mean_pts']:.2f}/{m['base_mean_pts']:.2f}" if m.get("cand_mean_pts") is not None else "N/A"
+        print(f"  {m['name']:<18s} {m['games']:6d} {m['cand_win_share']:9.1f}% {m['base_win_share']:9.1f}% {m['delta']:+9.1f}% {pts_str:>13s} {m['z_score']:+8.2f} {m['decision']:>10s}")
     print("=" * 80)
     print(f"  Overall Decision: {overall_decision}")
     print(f"  Reason:           {overall_reason}")
     print(f"  Total Wall Time:  {total_wall_sec:.1f}s")
 
-    pool_delta_per_mode = ", ".join([f"{m['mode']}: {m['delta']:+.1f}% (z={m['z_score']:+.2f})" for m in all_mode_stats])
+    pool_deltas = []
+    for m in all_mode_stats:
+        d = f"{m['mode']}: {m['delta']:+.1f}% (z={m['z_score']:+.2f}"
+        if m.get("cand_mean_pts") is not None and m.get("base_mean_pts") is not None:
+            d += f", pts {m['cand_mean_pts']:.2f}/{m['base_mean_pts']:.2f}"
+        d += ")"
+        pool_deltas.append(d)
+    pool_delta_per_mode = ", ".join(pool_deltas)
     ledger_path = append_results_ledger(
         description=desc,
         self_play_delta="",

@@ -1229,7 +1229,12 @@ def format_history_src_cell(run: dict) -> str:
     return "".join(f'<div class="hist-src-line">{s}</div>' for s in sources)
 
 
-def format_mode_stat_line(share: float, delta: Optional[float]) -> str:
+def format_mode_stat_line(
+    share: float,
+    delta: Optional[float],
+    cand_pts: Optional[float] = None,
+    base_pts: Optional[float] = None,
+) -> str:
     if delta is not None:
         sign = "+" if delta >= 0 else ""
         if delta > 0.5:
@@ -1241,10 +1246,13 @@ def format_mode_stat_line(share: float, delta: Optional[float]) -> str:
         d_span = f' <span style="color: {d_col};">({sign}{delta:.1f}%)</span>'
     else:
         d_span = ""
-    return f'<div class="hist-mode-line">{share:.1f}%{d_span}</div>'
+    pts_span = ""
+    if cand_pts is not None and base_pts is not None:
+        pts_span = f' <span style="color: var(--pipeline-text-muted); font-size: 0.85em;">[{cand_pts:.2f}/{base_pts:.2f}]</span>'
+    return f'<div class="hist-mode-line">{share:.1f}%{d_span}{pts_span}</div>'
 
 
-def get_history_matrix_mode(run: dict, mode_key: str) -> Optional[Tuple[float, float]]:
+def get_history_matrix_mode(run: dict, mode_key: str) -> Optional[Tuple[float, float, Optional[float], Optional[float]]]:
     m_results = run.get("matrix_results")
     if isinstance(m_results, list):
         for it in m_results:
@@ -1255,18 +1263,32 @@ def get_history_matrix_mode(run: dict, mode_key: str) -> Optional[Tuple[float, f
                     if ws is not None:
                         tgt = float(it.get("target_share") or (50.0 if mode_key == "duel" else 25.0))
                         delta = float(ws) - tgt
-                        return float(ws), delta
+                        cand_pts = it.get("cand_mean_pts")
+                        base_pts = it.get("base_mean_pts")
+                        return (
+                            float(ws),
+                            delta,
+                            float(cand_pts) if cand_pts is not None else None,
+                            float(base_pts) if base_pts is not None else None,
+                        )
     if run.get("game_mode") == mode_key and run.get("total_games", 0) > 0 and run.get("variant"):
         v = run["variant"]
         ws = v.get("win_share") if v.get("win_share") is not None else v.get("rate")
         if ws is not None:
             tgt = 50.0 if mode_key == "duel" else 25.0
             delta = float(ws) - tgt
-            return float(ws), delta
+            cand_pts = run.get("cand_mean_pts")
+            base_pts = run.get("base_mean_pts")
+            return (
+                float(ws),
+                delta,
+                float(cand_pts) if cand_pts is not None else None,
+                float(base_pts) if base_pts is not None else None,
+            )
     return None
 
 
-def get_history_pool_mode(run: dict, mode_key: str) -> Optional[Tuple[float, float]]:
+def get_history_pool_mode(run: dict, mode_key: str) -> Optional[Tuple[float, float, Optional[float], Optional[float]]]:
     p_data = run.get("pool_data") or run.get("pool_results") or run.get("pool_matrix")
     if p_data:
         p_item = None
@@ -1297,7 +1319,14 @@ def get_history_pool_mode(run: dict, mode_key: str) -> Optional[Tuple[float, flo
                 delta = p_item.get("delta")
                 if delta is None and base_ws is not None:
                     delta = float(cand_ws) - float(base_ws)
-                return float(cand_ws), (float(delta) if delta is not None else 0.0)
+                cand_pts = p_item.get("cand_mean_pts")
+                base_pts = p_item.get("base_mean_pts")
+                return (
+                    float(cand_ws),
+                    (float(delta) if delta is not None else 0.0),
+                    float(cand_pts) if cand_pts is not None else None,
+                    float(base_pts) if base_pts is not None else None,
+                )
     return None
 
 
@@ -1308,11 +1337,11 @@ def get_history_mode_cell(run: dict, mode_key: str) -> str:
         if s == "SELF":
             st = get_history_matrix_mode(run, mode_key)
             if st is not None:
-                lines.append(format_mode_stat_line(st[0], st[1]))
+                lines.append(format_mode_stat_line(st[0], st[1], st[2] if len(st) > 2 else None, st[3] if len(st) > 3 else None))
         elif s == "POOL":
             st = get_history_pool_mode(run, mode_key)
             if st is not None:
-                lines.append(format_mode_stat_line(st[0], st[1]))
+                lines.append(format_mode_stat_line(st[0], st[1], st[2] if len(st) > 2 else None, st[3] if len(st) > 3 else None))
     if not lines:
         return '<span style="color: var(--pipeline-text-muted);">&mdash;</span>'
     return "".join(lines)
@@ -5942,7 +5971,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     return sources.map(s => `<div class="hist-src-line">${s}</div>`).join('');
   }
 
-  function formatModeStatLine(share, delta) {
+  function formatModeStatLine(share, delta, candPts, basePts) {
     let dSpan = '';
     if (delta != null && !isNaN(delta)) {
       const sign = delta >= 0 ? '+' : '';
@@ -5951,7 +5980,11 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       else if (delta < -0.5) dCol = 'var(--pipeline-red)';
       dSpan = ` <span style="color: ${dCol};">(${sign}${delta.toFixed(1)}%)</span>`;
     }
-    return `<div class="hist-mode-line">${share.toFixed(1)}%${dSpan}</div>`;
+    let ptsSpan = '';
+    if (candPts != null && basePts != null && !isNaN(candPts) && !isNaN(basePts)) {
+      ptsSpan = ` <span style="color: var(--pipeline-text-muted); font-size: 0.85em;">[${Number(candPts).toFixed(2)}/${Number(basePts).toFixed(2)}]</span>`;
+    }
+    return `<div class="hist-mode-line">${share.toFixed(1)}%${dSpan}${ptsSpan}</div>`;
   }
 
   function getHistoryMatrixMode(run, modeKey) {
@@ -5963,7 +5996,12 @@ DASHBOARD_HTML = """<!DOCTYPE html>
           const ws = mItem.var_win_share != null ? mItem.var_win_share : mItem.win_share;
           if (ws != null) {
             const tgt = Number(mItem.target_share || (modeKey === 'duel' ? 50.0 : 25.0));
-            return { share: Number(ws), delta: Number(ws) - tgt };
+            return {
+              share: Number(ws),
+              delta: Number(ws) - tgt,
+              candPts: mItem.cand_mean_pts != null ? Number(mItem.cand_mean_pts) : null,
+              basePts: mItem.base_mean_pts != null ? Number(mItem.base_mean_pts) : null
+            };
           }
         }
       }
@@ -5972,7 +6010,12 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       const ws = run.variant.win_share != null ? run.variant.win_share : run.variant.rate;
       if (ws != null) {
         const tgt = modeKey === 'duel' ? 50.0 : 25.0;
-        return { share: Number(ws), delta: Number(ws) - tgt };
+        return {
+          share: Number(ws),
+          delta: Number(ws) - tgt,
+          candPts: run.cand_mean_pts != null ? Number(run.cand_mean_pts) : null,
+          basePts: run.base_mean_pts != null ? Number(run.base_mean_pts) : null
+        };
       }
     }
     return null;
@@ -6003,7 +6046,12 @@ DASHBOARD_HTML = """<!DOCTYPE html>
           if (delta == null && baseWs != null) {
             delta = Number(candWs) - Number(baseWs);
           }
-          return { share: Number(candWs), delta: delta != null ? Number(delta) : 0.0 };
+          return {
+            share: Number(candWs),
+            delta: delta != null ? Number(delta) : 0.0,
+            candPts: pItem.cand_mean_pts != null ? Number(pItem.cand_mean_pts) : null,
+            basePts: pItem.base_mean_pts != null ? Number(pItem.base_mean_pts) : null
+          };
         }
       }
     }
@@ -6016,10 +6064,10 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     sources.forEach(s => {
       if (s === 'SELF') {
         const st = getHistoryMatrixMode(run, modeKey);
-        if (st) lines.push(formatModeStatLine(st.share, st.delta));
+        if (st) lines.push(formatModeStatLine(st.share, st.delta, st.candPts, st.basePts));
       } else if (s === 'POOL') {
         const st = getHistoryPoolMode(run, modeKey);
-        if (st) lines.push(formatModeStatLine(st.share, st.delta));
+        if (st) lines.push(formatModeStatLine(st.share, st.delta, st.candPts, st.basePts));
       }
     });
     if (!lines.length) return '<span style="color: var(--pipeline-text-muted);">&mdash;</span>';
