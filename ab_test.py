@@ -2684,10 +2684,13 @@ def run_ab_test_engine(
                 )
             pool_deltas = []
             for m in pool_mode_stats:
-                d = f"{m['mode']}: {m['delta']:+.1f}% (z={m['z_score']:+.2f}"
-                if m.get("cand_mean_pts") is not None and m.get("base_mean_pts") is not None:
-                    d += f", pts {m['cand_mean_pts']:.2f}/{m['base_mean_pts']:.2f}"
-                d += ")"
+                if m.get("decision") in ("NOT_RUN", "NOT RUN"):
+                    d = f"{m['mode']}: NOT_RUN"
+                else:
+                    d = f"{m['mode']}: {m['delta']:+.1f}% (z={m['z_score']:+.2f}"
+                    if m.get("cand_mean_pts") is not None and m.get("base_mean_pts") is not None:
+                        d += f", pts {m['cand_mean_pts']:.2f}/{m['base_mean_pts']:.2f}"
+                    d += ")"
                 pool_deltas.append(d)
             pool_delta_per_mode = ", ".join(pool_deltas)
             ledger_path = append_results_ledger(
@@ -3062,13 +3065,14 @@ def execute_pool_evaluation_round(
     seed_offset: int,
     dash_client: Optional[Any] = None,
     round_label: str = "Pool Gate",
-) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
     """
     Executes one round of paired games vs external pool snakes across all active modes using Common Random Numbers.
-    Returns (all_mode_stats, all_games, overall_opp_list).
+    Returns (all_mode_stats, all_games, overall_opp_list, unrun_modes).
     """
     all_mode_stats = []
     all_games = []
+    unrun_modes: List[Dict[str, Any]] = []
 
     for idx, m_spec in enumerate(active_matrix):
         m_mode = m_spec["mode"]
@@ -3306,6 +3310,33 @@ def execute_pool_evaluation_round(
             hit_pct = (cand_book_hits / cand_moves) * 100.0
             print(f"  [Book Telemetry - {round_label} - {m_name}] Candidate Book Hits: {cand_book_hits}/{cand_moves} ({hit_pct:.1f}%)", flush=True)
 
+        if decision == "REVERT":
+            unrun_modes = list(active_matrix[idx + 1:])
+            print(f"\n[!] Pool Gate Fast-Abort: Mode '{m_name}' confirmed regression ({decision}, z={z_score:+.2f}, Δ={delta_for_decision:+.1f}%).")
+            if unrun_modes:
+                unrun_names = ", ".join(m["name"] for m in unrun_modes)
+                print(f"    Halting {round_label} immediately. Modes not run: {unrun_names}")
+            if dash_client is not None:
+                for unm in unrun_modes:
+                    dash_client.update_pool_mode(
+                        mode=unm["mode"],
+                        cand_share=0.0,
+                        base_share=0.0,
+                        delta=0.0,
+                        z_score=0.0,
+                        decision="NOT_RUN",
+                        games=0,
+                        max_games=pool_games * 2 if round_label == "Fresh-Seed Replication" else pool_games,
+                        cand_games=0,
+                        base_games=0,
+                        duration_sec=0.0,
+                        opponents=[],
+                        round_label=round_label,
+                        cand_mean_pts=None,
+                        base_mean_pts=None,
+                    )
+            break
+
     all_opp_stats: Dict[str, Dict[str, Any]] = {}
     for r in all_games:
         for opp in r.get("opponents", []):
@@ -3325,7 +3356,7 @@ def execute_pool_evaluation_round(
         for opp, s in sorted(all_opp_stats.items())
     ]
 
-    return all_mode_stats, all_games, overall_opp_list
+    return all_mode_stats, all_games, overall_opp_list, unrun_modes
 
 
 def run_pool_stage(
@@ -3435,7 +3466,7 @@ def run_pool_stage(
     print(f"  Sample Budget:    {pool_games} paired games per mode")
     print("=" * 80 + "\n")
 
-    round1_stats, round1_games, round1_opps = execute_pool_evaluation_round(
+    round1_stats, round1_games, round1_opps, unrun_modes = execute_pool_evaluation_round(
         pool_snakes=pool_snakes,
         active_matrix=active_matrix,
         variant_module=variant_module,
@@ -3454,16 +3485,50 @@ def run_pool_stage(
 
     if not criterion_met:
         overall_decision = "REVERT"
-        overall_reason = f"Stage 3 External pool evaluation confirmed regression in {len(round1_reverts)} of {len(round1_stats)} mode(s)."
+        revert_mode = round1_reverts[0]
+        unrun_names = [m["name"] if isinstance(m, dict) else str(m) for m in unrun_modes]
+        if unrun_names:
+            overall_reason = (
+                f"Stage 3 External pool evaluation confirmed regression in {revert_mode['name']} "
+                f"(z={revert_mode['z_score']:+.2f}, Δ={revert_mode['delta']:+.1f}%). "
+                f"Modes not run: {', '.join(unrun_names)}."
+            )
+        else:
+            overall_reason = (
+                f"Stage 3 External pool evaluation confirmed regression in {revert_mode['name']} "
+                f"(z={revert_mode['z_score']:+.2f}, Δ={revert_mode['delta']:+.1f}%)."
+            )
+
+        pool_mode_stats = list(round1_stats)
+        for m_spec in unrun_modes:
+            pool_mode_stats.append({
+                "mode": m_spec["mode"],
+                "name": m_spec["name"],
+                "games": 0,
+                "max_games": pool_games,
+                "cand_games": 0,
+                "base_games": 0,
+                "cand_win_share": 0.0,
+                "base_win_share": 0.0,
+                "delta": 0.0,
+                "z_score": 0.0,
+                "decision": "NOT_RUN",
+                "status": "NOT_RUN",
+                "duration_sec": 0.0,
+                "cand_mean_pts": None,
+                "base_mean_pts": None,
+            })
+
         return {
             "success": False,
             "decision": overall_decision,
             "stop_type": "POOL_FAILED",
             "stop_reason": overall_reason,
-            "pool_data": round1_stats,
+            "pool_data": pool_mode_stats,
             "all_games": round1_games,
             "opponents": round1_opps,
             "replicated": False,
+            "modes_not_run": unrun_names,
         }
 
     overall_decision = "KEEP" if len(round1_keeps) > 0 else "PARITY"
@@ -3627,8 +3692,11 @@ def run_pool_benchmark(
     print(f"  {'Mode':<18s} {'Games':>6s} {'Candidate':>10s} {'Baseline':>10s} {'Delta (Δ)':>10s} {'Points (C/B)':>13s} {'Paired z':>9s} {'Decision':>10s}")
     print("  " + "-" * 88)
     for m in all_mode_stats:
-        pts_str = f"{m['cand_mean_pts']:.2f}/{m['base_mean_pts']:.2f}" if m.get("cand_mean_pts") is not None else "N/A"
-        print(f"  {m['name']:<18s} {m['games']:6d} {m['cand_win_share']:9.1f}% {m['base_win_share']:9.1f}% {m['delta']:+9.1f}% {pts_str:>13s} {m['z_score']:+8.2f} {m['decision']:>10s}")
+        if m.get("decision") in ("NOT_RUN", "NOT RUN"):
+            print(f"  {m['name']:<18s} {'--':>6s} {'--':>10s} {'--':>10s} {'--':>10s} {'N/A':>13s} {'--':>9s} {'NOT_RUN':>10s}")
+        else:
+            pts_str = f"{m['cand_mean_pts']:.2f}/{m['base_mean_pts']:.2f}" if m.get("cand_mean_pts") is not None else "N/A"
+            print(f"  {m['name']:<18s} {m['games']:6d} {m['cand_win_share']:9.1f}% {m['base_win_share']:9.1f}% {m['delta']:+9.1f}% {pts_str:>13s} {m['z_score']:+8.2f} {m['decision']:>10s}")
     print("=" * 80)
     print(f"  Overall Decision: {overall_decision}")
     print(f"  Reason:           {overall_reason}")
@@ -3636,10 +3704,13 @@ def run_pool_benchmark(
 
     pool_deltas = []
     for m in all_mode_stats:
-        d = f"{m['mode']}: {m['delta']:+.1f}% (z={m['z_score']:+.2f}"
-        if m.get("cand_mean_pts") is not None and m.get("base_mean_pts") is not None:
-            d += f", pts {m['cand_mean_pts']:.2f}/{m['base_mean_pts']:.2f}"
-        d += ")"
+        if m.get("decision") in ("NOT_RUN", "NOT RUN"):
+            d = f"{m['mode']}: NOT_RUN"
+        else:
+            d = f"{m['mode']}: {m['delta']:+.1f}% (z={m['z_score']:+.2f}"
+            if m.get("cand_mean_pts") is not None and m.get("base_mean_pts") is not None:
+                d += f", pts {m['cand_mean_pts']:.2f}/{m['base_mean_pts']:.2f}"
+            d += ")"
         pool_deltas.append(d)
     pool_delta_per_mode = ", ".join(pool_deltas)
     ledger_path = append_results_ledger(

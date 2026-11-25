@@ -911,11 +911,12 @@ def render_pool_modes_rows(pool_data: Optional[Dict[str, Any]], is_running: bool
         mkey = bm["mode"]
         pm = mode_map.get(mkey) or {}
         is_omitted = bool(active_modes and (mkey not in active_modes))
-        cand_s = None if is_omitted else pm.get("cand_share")
-        base_s = None if is_omitted else pm.get("base_share")
-        delta = None if is_omitted else pm.get("delta")
-        z = None if is_omitted else pm.get("z_score")
-        games = 0 if is_omitted else pm.get("games", pm.get("cand_games", 0))
+        is_not_run = bool(pm.get("decision") in ("NOT_RUN", "NOT RUN") or pm.get("status") in ("NOT_RUN", "NOT RUN"))
+        cand_s = None if (is_omitted or is_not_run) else pm.get("cand_share")
+        base_s = None if (is_omitted or is_not_run) else pm.get("base_share")
+        delta = None if (is_omitted or is_not_run) else pm.get("delta")
+        z = None if (is_omitted or is_not_run) else pm.get("z_score")
+        games = 0 if (is_omitted or is_not_run) else pm.get("games", pm.get("cand_games", 0))
 
         if games > 0 and cand_s is not None and base_s is not None:
             cand_text = f"{float(cand_s):.1f}%"
@@ -944,6 +945,9 @@ def render_pool_modes_rows(pool_data: Optional[Dict[str, Any]], is_running: bool
         if is_omitted:
             st_class = "skipped"
             st_text = "SKIPPED"
+        elif is_not_run:
+            st_class = "not-run"
+            st_text = "NOT RUN"
         elif games == 0:
             st_class = "queued"
             st_text = "QUEUED"
@@ -961,9 +965,9 @@ def render_pool_modes_rows(pool_data: Optional[Dict[str, Any]], is_running: bool
                 st_text = "EQUAL"
 
         dur = pm.get("duration_sec")
-        dur_text = format_duration(float(dur)) if (dur and float(dur) > 0) else "--"
+        dur_text = format_duration(float(dur)) if (dur and float(dur) > 0 and not is_not_run) else "--"
 
-        games_text = "--" if is_omitted else (f"{games} / {pm.get('max_games', 50)}" if games > 0 else "--")
+        games_text = "--" if (is_omitted or is_not_run) else (f"{games} / {pm.get('max_games', 50)}" if games > 0 else "--")
 
         rows.append(f'''
                   <tr>
@@ -2072,7 +2076,9 @@ class DashboardState:
                 cand_games = payload.get("cand_games", games)
                 base_games = payload.get("base_games", games)
                 dec = payload.get("decision", "PARITY")
-                if payload.get("round_label") == "Primary Pool Gate":
+                if dec in ("NOT_RUN", "NOT RUN"):
+                    status = "NOT_RUN"
+                elif payload.get("round_label") == "Primary Pool Gate":
                     status = "RUNNING"
                 else:
                     status = "PASSED" if dec == "KEEP" else ("PARITY" if dec == "PARITY" else "FAILED")
@@ -2342,27 +2348,43 @@ class DashboardState:
                     if not getattr(self, "pool_data", None) or not isinstance(self.pool_data, dict):
                         self.pool_data = {}
                     self.pool_data["duration_sec"] = self.pool_duration_sec
-                    p_modes = payload.get("pool_modes")
-                    if p_modes:
-                        self.pool_modes = p_modes
-                        self.pool_data["mode_results"] = p_modes
-                        modes_dict = self.pool_data.setdefault("modes", {})
-                        for pm in p_modes:
-                            if isinstance(pm, dict) and pm.get("mode"):
-                                modes_dict[pm["mode"].lower()] = dict(pm)
-                    elif self.matrix_progress:
-                        modes_dict = self.pool_data.setdefault("modes", {})
+
+                p_modes = payload.get("pool_modes")
+                if p_modes:
+                    self.pool_modes = p_modes
+                    if not getattr(self, "pool_data", None) or not isinstance(self.pool_data, dict):
+                        self.pool_data = {}
+                    self.pool_data["mode_results"] = p_modes
+                    modes_dict = self.pool_data.setdefault("modes", {})
+                    for pm in p_modes:
+                        if isinstance(pm, dict) and pm.get("mode"):
+                            modes_dict[pm["mode"].lower()] = dict(pm)
+                    if self.matrix_progress and getattr(self, "run_type", "self") == "pool":
                         for mm in self.matrix_progress:
-                            if isinstance(mm, dict) and mm.get("mode"):
-                                m_key = mm["mode"].lower()
-                                if m_key not in modes_dict:
-                                    modes_dict[m_key] = dict(mm)
-                                else:
-                                    for k, v in mm.items():
-                                        if k not in modes_dict[m_key] or modes_dict[m_key][k] is None:
-                                            modes_dict[m_key][k] = v
-                    if payload.get("opponents"):
-                        self.pool_data["opponents"] = payload.get("opponents")
+                            m_key = str(mm.get("mode", "")).lower()
+                            for pm in p_modes:
+                                if str(pm.get("mode", "")).lower() == m_key:
+                                    if pm.get("decision") in ("NOT_RUN", "NOT RUN") or pm.get("status") in ("NOT_RUN", "NOT RUN"):
+                                        mm["status"] = "NOT_RUN"
+                                        mm["decision"] = "NOT_RUN"
+                                    elif pm.get("decision"):
+                                        mm["status"] = pm.get("decision")
+                                        mm["decision"] = pm.get("decision")
+                elif getattr(self, "run_type", "self") == "pool" and self.matrix_progress:
+                    modes_dict = self.pool_data.setdefault("modes", {})
+                    for mm in self.matrix_progress:
+                        if isinstance(mm, dict) and mm.get("mode"):
+                            m_key = mm["mode"].lower()
+                            if m_key not in modes_dict:
+                                modes_dict[m_key] = dict(mm)
+                            else:
+                                for k, v in mm.items():
+                                    if k not in modes_dict[m_key] or modes_dict[m_key][k] is None:
+                                        modes_dict[m_key][k] = v
+                if payload.get("opponents"):
+                    if not getattr(self, "pool_data", None) or not isinstance(self.pool_data, dict):
+                        self.pool_data = {}
+                    self.pool_data["opponents"] = payload.get("opponents")
 
                 if self.total_played > 0 and self.start_time:
                     mode_elapsed = self.end_time - self.start_time
@@ -2464,26 +2486,42 @@ class DashboardState:
                 if not getattr(self, "pool_data", None) or not isinstance(self.pool_data, dict):
                     self.pool_data = {}
                 self.pool_data["duration_sec"] = self.pool_duration_sec
-                if pool_modes:
-                    self.pool_modes = pool_modes
-                    self.pool_data["mode_results"] = pool_modes
-                    modes_dict = self.pool_data.setdefault("modes", {})
-                    for pm in pool_modes:
-                        if isinstance(pm, dict) and pm.get("mode"):
-                            modes_dict[pm["mode"].lower()] = dict(pm)
-                elif self.matrix_progress:
-                    modes_dict = self.pool_data.setdefault("modes", {})
+
+            if pool_modes:
+                self.pool_modes = pool_modes
+                if not getattr(self, "pool_data", None) or not isinstance(self.pool_data, dict):
+                    self.pool_data = {}
+                self.pool_data["mode_results"] = pool_modes
+                modes_dict = self.pool_data.setdefault("modes", {})
+                for pm in pool_modes:
+                    if isinstance(pm, dict) and pm.get("mode"):
+                        modes_dict[pm["mode"].lower()] = dict(pm)
+                if self.matrix_progress and getattr(self, "run_type", "self") == "pool":
                     for mm in self.matrix_progress:
-                        if isinstance(mm, dict) and mm.get("mode"):
-                            m_key = mm["mode"].lower()
-                            if m_key not in modes_dict:
-                                modes_dict[m_key] = dict(mm)
-                            else:
-                                for k, v in mm.items():
-                                    if k not in modes_dict[m_key] or modes_dict[m_key][k] is None:
-                                        modes_dict[m_key][k] = v
-                if opponents:
-                    self.pool_data["opponents"] = opponents
+                        m_key = str(mm.get("mode", "")).lower()
+                        for pm in pool_modes:
+                            if str(pm.get("mode", "")).lower() == m_key:
+                                if pm.get("decision") in ("NOT_RUN", "NOT RUN") or pm.get("status") in ("NOT_RUN", "NOT RUN"):
+                                    mm["status"] = "NOT_RUN"
+                                    mm["decision"] = "NOT_RUN"
+                                elif pm.get("decision"):
+                                    mm["status"] = pm.get("decision")
+                                    mm["decision"] = pm.get("decision")
+            elif getattr(self, "run_type", "self") == "pool" and self.matrix_progress:
+                modes_dict = self.pool_data.setdefault("modes", {})
+                for mm in self.matrix_progress:
+                    if isinstance(mm, dict) and mm.get("mode"):
+                        m_key = mm["mode"].lower()
+                        if m_key not in modes_dict:
+                            modes_dict[m_key] = dict(mm)
+                        else:
+                            for k, v in mm.items():
+                                if k not in modes_dict[m_key] or modes_dict[m_key][k] is None:
+                                    modes_dict[m_key][k] = v
+            if opponents:
+                if not getattr(self, "pool_data", None) or not isinstance(self.pool_data, dict):
+                    self.pool_data = {}
+                self.pool_data["opponents"] = opponents
 
     def to_dict(self) -> Dict[str, Any]:
         with self.lock:
@@ -5346,6 +5384,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         const isOmitted = (configuredModes.size > 0 && !configuredModes.has(modeKey));
         const isExplicitSkipped = (m.status === 'SKIPPED' || md.status === 'SKIPPED' || m.decision === 'SKIPPED' || md.decision === 'SKIPPED');
         const isSkipped = isOmitted || isExplicitSkipped;
+        const isNotRun = (md.status === 'NOT_RUN' || md.decision === 'NOT_RUN' || m.status === 'NOT_RUN' || m.decision === 'NOT_RUN' ||
+                          md.status === 'NOT RUN' || md.decision === 'NOT RUN' || m.status === 'NOT RUN' || m.decision === 'NOT RUN');
 
         const is4p = (modeKey !== 'duel');
         const candShare = isOmitted ? null : (md.cand_share != null ? md.cand_share : (isCurrentActive ? (pool.cand_share || 0) : null));
@@ -5371,6 +5411,9 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         } else if (isSkipped) {
           statusClass = 'skipped';
           statusText = 'SKIPPED';
+        } else if (isNotRun) {
+          statusClass = 'not-run';
+          statusText = 'NOT RUN';
         } else if (gamesActive > 0) {
           const dec = (md.decision || m.decision || '').toUpperCase();
           if (dec === 'KEEP' || dec === 'BETTER') {
@@ -5419,7 +5462,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 
         // Data presence rule: games == 0 is QUEUED, never render zero-filled defaults
         if (gamesActive === 0 && !isCurrentActive) {
-          if (!isSkipped) {
+          if (!isSkipped && !isNotRun) {
             statusText = 'QUEUED';
             statusClass = 'queued';
           }
@@ -5429,14 +5472,14 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         // 2. Games: "cand / max · base / max" (or "--" if skipped without games)
         const isCompleted = ['BETTER', 'EQUAL', 'WORSE', 'PASSED', 'PARITY', 'FAILED', 'KEEP', 'REVERT'].includes(statusText) && gamesActive > 0;
         const effMaxGames = isCompleted ? gamesActive : maxGames;
-        if (!isSkipped) {
+        if (!isSkipped && !isNotRun) {
           poolModesCount++;
           totalPoolPlayed += gamesActive;
           totalPoolMax += effMaxGames;
         }
         const gamesText = (gamesActive > 0)
           ? `${gamesActive} / ${effMaxGames}`
-          : (isSkipped ? '--' : `0 / ${maxGames}`);
+          : ((isSkipped || isNotRun) ? '--' : `0 / ${maxGames}`);
 
         // 3. Var and Base Score / Win Share
         let candText = '--';
@@ -5477,7 +5520,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         // 6. Time (Finished: duration, Running: current duration, Not started: "--")
         let etaText = '--';
         const dur = md.duration_sec;
-        if (isSkipped) {
+        if (isSkipped || isNotRun) {
           etaText = '--';
         } else if (isCurrentActive) {
           const snap = TimerStore.getSnapshot(TimerStore.lastRenderedSuiteSec);
@@ -5858,12 +5901,15 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       const isOmitted = (configuredModes.size > 0 && !configuredModes.has(modeKey));
       const isExplicitSkipped = (m.status === 'SKIPPED' || m.decision === 'SKIPPED');
       const isSkipped = isOmitted || isExplicitSkipped;
+      const isNotRun = (m.status === 'NOT_RUN' || m.decision === 'NOT_RUN' || m.status === 'NOT RUN' || m.decision === 'NOT RUN');
 
       let effectiveStatus = isRunning ? 'QUEUED' : 'QUEUED';
       if (isCurrentActive) {
         effectiveStatus = 'RUNNING';
       } else if (isSkipped) {
         effectiveStatus = 'SKIPPED';
+      } else if (isNotRun) {
+        effectiveStatus = 'NOT RUN';
       } else if (gamesVal > 0) {
         const rawStat = (m.decision || m.status || '').toUpperCase();
         if (['KEEP', 'BETTER'].includes(rawStat)) {
@@ -5881,7 +5927,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 
       // Data presence rule: games == 0 is QUEUED, never render zero-filled defaults
       if (gamesVal === 0 && !isCurrentActive) {
-        if (!isSkipped) {
+        if (!isSkipped && !isNotRun) {
           effectiveStatus = 'QUEUED';
         }
       }
@@ -6009,7 +6055,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       }
 
       const rowClass = isCurrentActive ? 'active-running' : '';
-      const gamesText = (effectiveStatus === 'SKIPPED' && gamesVal === 0) ? '--' : `${gamesVal} / ${maxGames}`;
+      const gamesText = ((effectiveStatus === 'SKIPPED' || effectiveStatus === 'NOT RUN') && gamesVal === 0) ? '--' : `${gamesVal} / ${maxGames}`;
 
       return `
         <tr class="${rowClass}">
@@ -6962,15 +7008,16 @@ def render_html_with_state(template_html: str, data: Optional[Dict[str, Any]] = 
 
         is_omitted = has_matrix and (mkey not in mode_map) and (mkey not in pool_modes)
         is_skipped = is_omitted or (pm.get("status") == "SKIPPED") or (mm.get("status") == "SKIPPED") or (pm.get("decision") == "SKIPPED") or (mm.get("decision") == "SKIPPED")
+        is_not_run = bool(pm.get("decision") in ("NOT_RUN", "NOT RUN") or pm.get("status") in ("NOT_RUN", "NOT RUN") or mm.get("decision") in ("NOT_RUN", "NOT RUN") or mm.get("status") in ("NOT_RUN", "NOT RUN"))
 
-        cand_s = None if is_omitted else (pm.get("cand_share") if pm.get("cand_share") is not None else (pool_data.get("cand_share") if is_curr_pool else None))
-        base_s = None if is_omitted else (pm.get("base_share") if pm.get("base_share") is not None else (pool_data.get("base_share") if is_curr_pool else None))
-        p_delta = None if is_omitted else (pm.get("delta") if pm.get("delta") is not None else (((float(cand_s) - float(base_s))) if (cand_s is not None and base_s is not None) else None))
-        pz = None if is_omitted else (pm.get("z_score") if pm.get("z_score") is not None else (pool_overall_z if is_curr_pool else None))
+        cand_s = None if (is_omitted or is_not_run) else (pm.get("cand_share") if pm.get("cand_share") is not None else (pool_data.get("cand_share") if is_curr_pool else None))
+        base_s = None if (is_omitted or is_not_run) else (pm.get("base_share") if pm.get("base_share") is not None else (pool_data.get("base_share") if is_curr_pool else None))
+        p_delta = None if (is_omitted or is_not_run) else (pm.get("delta") if pm.get("delta") is not None else (((float(cand_s) - float(base_s))) if (cand_s is not None and base_s is not None) else None))
+        pz = None if (is_omitted or is_not_run) else (pm.get("z_score") if pm.get("z_score") is not None else (pool_overall_z if is_curr_pool else None))
 
         p_max = pm.get("max_games") or pool_data.get("max_games") or (40 if run_type == "pool" else 40)
-        cand_g = pm.get("cand_games") if pm.get("cand_games") is not None else (played if is_curr_pool else (pm.get("games") or 0))
-        base_g = pm.get("base_games") if pm.get("base_games") is not None else (played if is_curr_pool else (pm.get("games") or 0))
+        cand_g = 0 if (is_omitted or is_not_run) else (pm.get("cand_games") if pm.get("cand_games") is not None else (played if is_curr_pool else (pm.get("games") or 0)))
+        base_g = 0 if (is_omitted or is_not_run) else (pm.get("base_games") if pm.get("base_games") is not None else (played if is_curr_pool else (pm.get("games") or 0)))
         active_g = min(cand_g, base_g)
 
         p_dec = pm.get("decision")
@@ -6980,6 +7027,9 @@ def render_html_with_state(template_html: str, data: Optional[Dict[str, Any]] = 
         elif is_skipped:
             p_status_class = "skipped"
             p_status_text = "SKIPPED"
+        elif is_not_run:
+            p_status_class = "not-run"
+            p_status_text = "NOT RUN"
         elif active_g == 0:
             p_status_class = "queued"
             p_status_text = "QUEUED"
@@ -6999,11 +7049,11 @@ def render_html_with_state(template_html: str, data: Optional[Dict[str, Any]] = 
 
         is_completed_pool = (p_status_text in ("BETTER", "EQUAL", "WORSE", "PASSED", "PARITY", "FAILED", "KEEP", "REVERT") and active_g > 0)
         eff_p_max = active_g if is_completed_pool else p_max
-        if not is_skipped:
+        if not is_skipped and not is_not_run:
             pool_modes_count += 1
             total_pool_played += active_g
             total_pool_max += eff_p_max
-        p_games_text = f"{active_g} / {eff_p_max}" if (active_g > 0) else ("--" if is_skipped else f"0 / {p_max}")
+        p_games_text = f"{active_g} / {eff_p_max}" if (active_g > 0) else ("--" if (is_skipped or is_not_run) else f"0 / {p_max}")
         p_pct_done = min(100.0, (active_g / p_max * 100.0)) if p_max > 0 else 0.0
 
         if active_g > 0 and cand_s is not None and base_s is not None:
@@ -7029,7 +7079,7 @@ def render_html_with_state(template_html: str, data: Optional[Dict[str, Any]] = 
             pz_col = "var(--pipeline-text-muted)"
 
         dur = pm.get("duration_sec")
-        if is_skipped:
+        if is_skipped or is_not_run:
             p_eta_text = "--"
         elif is_curr_pool:
             mode_elapsed = data.get("mode_elapsed_seconds")
