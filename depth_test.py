@@ -910,6 +910,8 @@ def main() -> None:
     args = parse_args()
     fixtures_dir = Path(args.fixtures_dir)
     modes = [m.strip().lower() for m in args.modes.split(",") if m.strip()]
+    if "all" in modes:
+        modes = ["standard", "constrictor", "royale", "duel"]
 
     if args.generate:
         generate_fixtures(output_dir=fixtures_dir, modes=modes)
