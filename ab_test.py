@@ -160,6 +160,10 @@ THRESHOLD_4P_BUG_FIX = 25.0     # Win share threshold (%) required for bug fixes
 DEFAULT_POOL_GAMES = 50       # Default paired games per mode for external pool evaluation (Updated per user instruction: 50)
 DEFAULT_POOL_CONFIG_PATH = str(PROJECT_ROOT / "harness" / "pool_snakes.json")
 MOVE_TIMEOUT_SEC = 0.500   # 500ms official Battlesnake turn time limit
+ACHIEVABLE_DIFFS_4P = [
+    -3.0, -2.5, -2.0, -1.5, -1.0, -0.5, 0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0
+]
+ENABLE_VERDICT_SEAL: bool = (os.environ.get("BS_DISABLE_VERDICT_SEAL") != "1")
 
 
 def get_statistical_thresholds(total_played: int, num_snakes: int, z_crit: float = Z_CRIT_EARLY) -> Tuple[float, float]:
@@ -222,6 +226,176 @@ def compute_points_z_score(
 
     z = (mean_d / se) if se > 1e-6 else 0.0
     return z, se, mean_d
+
+
+def compute_4p_verdict_bounds(
+    diffs: Sequence[float],
+    target_games: int = MAX_GAMES,
+    min_diff: float = -3.0,
+    max_diff: float = 3.0,
+    achievable_diffs: Optional[Sequence[float]] = None,
+) -> Tuple[float, float, float, float, float, float]:
+    """
+    Computes (z_min, z_max, mean_min, mean_max, se_min, se_max) over every completion
+    of the remaining games in 4-player modes.
+    Paired difference is bounded in [min_diff, max_diff] (default [-3.0, +3.0]).
+    Final mean is bounded by all-worst and all-best completions.
+    Standard deviation is maximized by evaluating all r+1 endpoint splits,
+    and minimized by placing remaining differences as close to running mean
+    as achievable point values allow.
+    """
+    if achievable_diffs is None:
+        achievable_diffs = ACHIEVABLE_DIFFS_4P
+    n = len(diffs)
+    if n == 0:
+        return 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+    r = target_games - n
+    if r < 0:
+        r = 0
+        target_games = n
+
+    s1 = sum(diffs)
+    s2 = sum(d * d for d in diffs)
+
+    if r == 0:
+        mean_d = s1 / target_games
+        var_d = (s2 - target_games * mean_d * mean_d) / (target_games - 1) if target_games > 1 else 0.0
+        se = math.sqrt(max(0.0, var_d) / target_games)
+        if se < 1e-6 and abs(mean_d) > 1e-6:
+            se = math.sqrt((20.0 / 9.0) / target_games)
+        z = (mean_d / se) if se > 1e-6 else 0.0
+        return z, z, mean_d, mean_d, se, se
+
+    mean_min = (s1 + r * min_diff) / target_games
+    mean_max = (s1 + r * max_diff) / target_games
+
+    # Maximum standard error: evaluate all r+1 endpoint splits
+    se_max = 0.0
+    for k in range(r + 1):
+        s1_k = s1 + k * min_diff + (r - k) * max_diff
+        s2_k = s2 + k * (min_diff ** 2) + (r - k) * (max_diff ** 2)
+        m_k = s1_k / target_games
+        v_k = (s2_k - target_games * m_k * m_k) / (target_games - 1)
+        se_k = math.sqrt(max(0.0, v_k) / target_games)
+        if se_k > se_max:
+            se_max = se_k
+    if se_max < 1e-6:
+        se_max = math.sqrt((20.0 / 9.0) / target_games)
+
+    # Minimum standard error: place remaining differences as close to running mean as achievable
+    running_mean = s1 / n
+    v_low = max([v for v in achievable_diffs if v <= running_mean] or [achievable_diffs[0]])
+    v_high = min([v for v in achievable_diffs if v >= running_mean] or [achievable_diffs[-1]])
+    se_min = float("inf")
+    for m in range(r + 1):
+        s1_m = s1 + m * v_low + (r - m) * v_high
+        s2_m = s2 + m * (v_low ** 2) + (r - m) * (v_high ** 2)
+        m_m = s1_m / target_games
+        v_m = (s2_m - target_games * m_m * m_m) / (target_games - 1)
+        se_m = math.sqrt(max(0.0, v_m) / target_games)
+        if se_m < se_min:
+            se_min = se_m
+    if se_min < 1e-6:
+        se_min = math.sqrt((20.0 / 9.0) / target_games)
+
+    z_min = min(mean_min / se_max, mean_min / se_min)
+    z_max = max(mean_max / se_min, mean_max / se_max)
+    return z_min, z_max, mean_min, mean_max, se_min, se_max
+
+
+def compute_duel_verdict_bounds(
+    wins: float,
+    draws: float,
+    total_played: int,
+    target_games: int = MAX_GAMES,
+) -> Tuple[float, float, float, float]:
+    """
+    Computes (z_min, z_max, ws_min, ws_max) for Duels (1v1).
+    Final win-share z is strictly monotone in the final win count.
+    Evaluates the two extreme completions (all remaining losses vs all remaining wins).
+    """
+    r = target_games - total_played
+    if r < 0:
+        r = 0
+    pts = wins + 0.5 * draws
+    se = math.sqrt(0.25 / target_games) * 100.0
+    ws_min = (pts / target_games) * 100.0
+    ws_max = ((pts + r) / target_games) * 100.0
+    z_min = (ws_min - 50.0) / se
+    z_max = (ws_max - 50.0) / se
+    return z_min, z_max, ws_min, ws_max
+
+
+def check_verdict_seal(
+    num_snakes: int,
+    target: str,
+    total_played: int,
+    target_games: int = MAX_GAMES,
+    cand_points: Optional[Sequence[float]] = None,
+    diffs: Optional[Sequence[float]] = None,
+    wins: float = 0.0,
+    draws: float = 0.0,
+    keep_threshold: Optional[float] = None,
+    min_diff: float = -3.0,
+    max_diff: float = 3.0,
+    achievable_diffs: Optional[Sequence[float]] = None,
+) -> Tuple[bool, Optional[str], Optional[str], Tuple[float, float]]:
+    """
+    Checks if the final verdict is mathematically sealed over every completion
+    of the remaining games.
+    Returns:
+      (is_sealed, sealed_verdict, stop_reason, (z_min, z_max))
+    """
+    if total_played < 2:
+        return False, None, None, (0.0, 0.0)
+
+    norm_target = target.upper()
+    if norm_target in ("IMPROVEMENT", "EVAL_IMPROVEMENT"):
+        norm_target = "IMPROVEMENT"
+
+    if num_snakes == 2:
+        if keep_threshold is None:
+            keep_threshold = THRESHOLD_BUG_FIX if norm_target != "IMPROVEMENT" else THRESHOLD_IMPROVEMENT
+        z_min, z_max, ws_min, ws_max = compute_duel_verdict_bounds(wins, draws, total_played, target_games)
+        is_keep = (z_min >= Z_CRIT_KEEP and ws_min >= keep_threshold)
+        is_revert = (z_max <= -Z_CRIT_REGRESSION)
+        is_parity = (z_min > -Z_CRIT_REGRESSION and (z_max < Z_CRIT_KEEP or ws_max < keep_threshold))
+    else:
+        if diffs is None and cand_points is not None:
+            diffs = [(4.0 / 3.0) * float(p) - 2.0 for p in cand_points]
+        if diffs is None or len(diffs) == 0:
+            return False, None, None, (0.0, 0.0)
+
+        z_min, z_max, mean_min, mean_max, se_min, se_max = compute_4p_verdict_bounds(
+            diffs, target_games, min_diff=min_diff, max_diff=max_diff, achievable_diffs=achievable_diffs
+        )
+        is_keep = (z_min >= Z_CRIT_KEEP and mean_min > 0)
+        is_revert = (z_max <= -Z_CRIT_REGRESSION and mean_max < 0)
+        is_parity = (z_min > -Z_CRIT_REGRESSION and z_max < Z_CRIT_KEEP)
+
+    if is_keep:
+        sealed_decision = "KEEP"
+        stop_reason = (
+            f"Mode verdict sealed as KEEP at game {total_played}/{target_games} "
+            f"(final z guaranteed in [{z_min:+.2f}, {z_max:+.2f}] >= +{Z_CRIT_KEEP:.2f}). Confident improvement."
+        )
+        return True, sealed_decision, stop_reason, (round(z_min, 2), round(z_max, 2))
+    elif is_revert:
+        sealed_decision = "REVERT"
+        stop_reason = (
+            f"Mode verdict sealed as REVERT at game {total_played}/{target_games} "
+            f"(final z guaranteed in [{z_min:+.2f}, {z_max:+.2f}] <= -{Z_CRIT_REGRESSION:.2f}). Confident regression."
+        )
+        return True, sealed_decision, stop_reason, (round(z_min, 2), round(z_max, 2))
+    elif is_parity:
+        sealed_decision = "PARITY"
+        stop_reason = (
+            f"Mode verdict sealed as PARITY at game {total_played}/{target_games} "
+            f"(final z guaranteed in [{z_min:+.2f}, {z_max:+.2f}] within parity confidence band). Confident no regression."
+        )
+        return True, sealed_decision, stop_reason, (round(z_min, 2), round(z_max, 2))
+
+    return False, None, None, (round(z_min, 2), round(z_max, 2))
 
 
 def classify_max_games_outcome(
@@ -1740,6 +1914,11 @@ def print_matrix_summary(
             pts_str = "N/A"
         print(f"{name:<14} {snakes:>6} {games:>7} {ws:>9.1f}% {pts_str:>13} {target:>7.1f}% {depth_str:>13} {res_badge:>12}")
     print(sub_sep)
+    for m in matrix_results:
+        if m.get("verdict_sealed"):
+            s_int = m.get("seal_interval", [0.0, 0.0])
+            name = m.get("name", m.get("mode", "").upper())
+            print(f"  [Verdict Sealed] {name}: sealed as {m.get('decision')} at {m.get('total_played')} games (final z in [{s_int[0]:+.2f}, {s_int[1]:+.2f}])")
     print()
     if overall_recommendation == "KEEP":
         matrix_status_note = "Passed regression criteria with confirmed improvement"
@@ -1856,6 +2035,8 @@ def _run_single_mode_simulation(
 
     stop_type = "MAXIMUM_REACHED"
     stop_reason = f"Reached maximum configured game limit ({max_games} games)."
+    verdict_sealed = False
+    seal_interval = None
     var_d_avg = (total_var_depth / total_played) if total_played else 0.0
     base_d_avg = (total_base_depth / total_played) if total_played else 0.0
     t_start = time.perf_counter()
@@ -2010,6 +2191,42 @@ def _run_single_mode_simulation(
                         csv_path=str(csv_path),
                     )
 
+                # Continuous verdict-sealing early stop check
+                if ENABLE_VERDICT_SEAL and total_played >= 2 and total_played < max_games:
+                    if num_snakes == 2:
+                        var_w = snakes_stats[STRATEGY_VARIANT]["wins"]
+                        var_d = snakes_stats[STRATEGY_VARIANT]["draws"]
+                        is_sealed, sealed_decision, seal_reason, seal_bounds = check_verdict_seal(
+                            num_snakes=2,
+                            target=target,
+                            total_played=total_played,
+                            target_games=max_games,
+                            wins=var_w,
+                            draws=var_d,
+                            keep_threshold=keep_threshold,
+                        )
+                    else:
+                        pts_list = [r["var_placement_pts"] for r in rows if r.get("var_placement_pts") is not None]
+                        is_sealed, sealed_decision, seal_reason, seal_bounds = check_verdict_seal(
+                            num_snakes=4,
+                            target=target,
+                            total_played=total_played,
+                            target_games=max_games,
+                            cand_points=pts_list,
+                        )
+
+                    if is_sealed:
+                        stop_type = f"SEALED_{sealed_decision}"
+                        stop_reason = seal_reason
+                        verdict_sealed = True
+                        seal_interval = (round(seal_bounds[0], 2), round(seal_bounds[1], 2))
+                        print(
+                            f"\n      [Verdict Sealed @ Game {total_played}/{max_games}] Decision: {sealed_decision} | "
+                            f"Final z interval: [{seal_bounds[0]:+.2f}, {seal_bounds[1]:+.2f}]\n"
+                        )
+                        active_pool.terminate()
+                        break
+
                 # Continuous dynamic statistical confidence check
                 if total_played >= min_games:
                     if num_snakes == 2:
@@ -2162,6 +2379,9 @@ def _run_single_mode_simulation(
     elif stop_type == "EARLY_STOP_LOW":
         passed = False
         decision = "REVERT"
+    elif stop_type.startswith("SEALED_"):
+        decision = stop_type[len("SEALED_"):]
+        passed = (decision != "REVERT")
     else:
         # Reached MAX_GAMES (all 200 games played without triggering early cutoff)
         decision, passed, stop_reason = classify_max_games_outcome(
@@ -2210,6 +2430,8 @@ def _run_single_mode_simulation(
         "base_mean_pts": base_mean_pts_final,
         "delta_pts": round(delta_pts_final, 2) if delta_pts_final is not None else None,
         "total_elim_decision_changes": mode_var_elim_changes,
+        "verdict_sealed": verdict_sealed,
+        "seal_interval": list(seal_interval) if seal_interval else None,
     }
 
 
@@ -2850,6 +3072,9 @@ def run_ab_test_engine(
             matrix_progress[idx]["z_score"] = res.get("z_score")
             matrix_progress[idx]["cand_mean_pts"] = res.get("cand_mean_pts")
             matrix_progress[idx]["base_mean_pts"] = res.get("base_mean_pts")
+            if res.get("verdict_sealed"):
+                matrix_progress[idx]["verdict_sealed"] = True
+                matrix_progress[idx]["seal_interval"] = res.get("seal_interval")
             dash_client.update_matrix(matrix_progress)
 
             # Early stoppage: ONLY halt remaining matrix modes if a regression is confirmed (REVERT)
@@ -2933,6 +3158,9 @@ def run_ab_test_engine(
             d = f"{r['mode']}: {r['var_win_share'] - r['target_share']:+.1f}%"
             if r.get("num_snakes") == 4 and r.get("cand_mean_pts") is not None and r.get("base_mean_pts") is not None:
                 d += f" (pts {r['cand_mean_pts']:.2f}/{r['base_mean_pts']:.2f})"
+            if r.get("verdict_sealed"):
+                s_int = r.get("seal_interval", [0.0, 0.0])
+                d += f" [sealed {r['decision']} @ {r['total_played']}g, z in [{s_int[0]:+.2f}, {s_int[1]:+.2f}]]"
             self_play_deltas.append(d)
         append_results_ledger(
             description=desc,
@@ -2973,6 +3201,9 @@ def run_ab_test_engine(
         d = f"{r['mode']}: {r['var_win_share'] - r['target_share']:+.1f}%"
         if r.get("num_snakes") == 4 and r.get("cand_mean_pts") is not None and r.get("base_mean_pts") is not None:
             d += f" (pts {r['cand_mean_pts']:.2f}/{r['base_mean_pts']:.2f})"
+        if r.get("verdict_sealed"):
+            s_int = r.get("seal_interval", [0.0, 0.0])
+            d += f" [sealed {r['decision']} @ {r['total_played']}g, z in [{s_int[0]:+.2f}, {s_int[1]:+.2f}]]"
         self_play_deltas.append(d)
 
     pool_mode_stats = (pool_stage_res.get("pool_data") if pool_stage_res else None) or checkpoint_data.get("pool_data") or []
