@@ -1286,6 +1286,17 @@ def format_mode_stat_line(
     return '<div class="hist-mode-line"><span style="color: var(--pipeline-text-muted);">&mdash;</span></div>'
 
 
+def self_play_delta_pct(win_share: float, target_share: float, num_snakes: int) -> float:
+    """Self-play delta for display.
+
+    Duels compare candidate win share against the single baseline opponent, so
+    the delta is the full head-to-head gap. 4-player modes keep excess-over-parity.
+    """
+    if num_snakes == 2:
+        return win_share - (100.0 - win_share)
+    return win_share - target_share
+
+
 def get_history_matrix_mode(run: dict, mode_key: str) -> Optional[Tuple[float, float, Optional[float], Optional[float], Optional[float]]]:
     m_results = run.get("matrix_results")
     if isinstance(m_results, list):
@@ -1296,7 +1307,7 @@ def get_history_matrix_mode(run: dict, mode_key: str) -> Optional[Tuple[float, f
                     ws = it.get("var_win_share") if it.get("var_win_share") is not None else it.get("win_share")
                     if ws is not None:
                         tgt = float(it.get("target_share") or (50.0 if mode_key == "duel" else 25.0))
-                        delta = float(ws) - tgt
+                        delta = self_play_delta_pct(float(ws), tgt, 2 if mode_key == "duel" else 4)
                         cand_pts = it.get("cand_mean_pts")
                         base_pts = it.get("base_mean_pts")
                         z = it.get("z_score")
@@ -1312,7 +1323,7 @@ def get_history_matrix_mode(run: dict, mode_key: str) -> Optional[Tuple[float, f
         ws = v.get("win_share") if v.get("win_share") is not None else v.get("rate")
         if ws is not None:
             tgt = 50.0 if mode_key == "duel" else 25.0
-            delta = float(ws) - tgt
+            delta = self_play_delta_pct(float(ws), tgt, 2 if mode_key == "duel" else 4)
             cand_pts = run.get("cand_mean_pts")
             base_pts = run.get("base_mean_pts")
             z = run.get("z_score")
@@ -5979,7 +5990,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
           if (varWS != null) {
             candText = `${varWS.toFixed(1)}%`;
             baseText = `${(100.0 - varWS).toFixed(1)}%`;
-            const delta = varWS - targetVal;
+            const delta = varWS - (100.0 - varWS);
             deltaText = `${delta > 0 ? '+' : ''}${delta.toFixed(1)}%`;
             deltaColor = delta > 0.5 ? 'var(--pipeline-green)' : (delta < -0.5 ? 'var(--pipeline-red)' : 'var(--pipeline-amber)');
           }
@@ -6012,7 +6023,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
           if (ws != null) {
             candText = `${Number(ws).toFixed(1)}%`;
             baseText = `${(100.0 - Number(ws)).toFixed(1)}%`;
-            const delta = Number(ws) - targetVal;
+            const delta = Number(ws) - (100.0 - Number(ws));
             deltaText = `${delta > 0 ? '+' : ''}${delta.toFixed(1)}%`;
             deltaColor = delta > 0.5 ? 'var(--pipeline-green)' : (delta < -0.5 ? 'var(--pipeline-red)' : 'var(--pipeline-amber)');
           }
@@ -6039,7 +6050,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         if (gamesVal > 0 && m.win_share != null) {
           candText = `${Number(m.win_share).toFixed(1)}%`;
           baseText = `${(100.0 - Number(m.win_share)).toFixed(1)}%`;
-          const delta = Number(m.win_share) - targetVal;
+          const delta = Number(m.win_share) - (100.0 - Number(m.win_share));
           deltaText = `${delta > 0 ? '+' : ''}${delta.toFixed(1)}%`;
           deltaColor = delta > 0.5 ? 'var(--pipeline-green)' : (delta < -0.5 ? 'var(--pipeline-red)' : 'var(--pipeline-amber)');
         }
@@ -6258,7 +6269,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
             const tgt = Number(mItem.target_share || (modeKey === 'duel' ? 50.0 : 25.0));
             return {
               share: Number(ws),
-              delta: Number(ws) - tgt,
+              delta: modeKey === 'duel' ? Number(ws) - (100.0 - Number(ws)) : Number(ws) - tgt,
               candPts: mItem.cand_mean_pts != null ? Number(mItem.cand_mean_pts) : null,
               basePts: mItem.base_mean_pts != null ? Number(mItem.base_mean_pts) : null,
               z: mItem.z_score != null ? Number(mItem.z_score) : null
@@ -6273,7 +6284,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         const tgt = modeKey === 'duel' ? 50.0 : 25.0;
         return {
           share: Number(ws),
-          delta: Number(ws) - tgt,
+          delta: modeKey === 'duel' ? Number(ws) - (100.0 - Number(ws)) : Number(ws) - tgt,
           candPts: run.cand_mean_pts != null ? Number(run.cand_mean_pts) : null,
           basePts: run.base_mean_pts != null ? Number(run.base_mean_pts) : null,
           z: run.z_score != null ? Number(run.z_score) : null
@@ -6885,7 +6896,7 @@ def render_html_with_state(template_html: str, data: Optional[Dict[str, Any]] = 
                 if var_ws is not None:
                     cand_text = f"{float(var_ws):.1f}%"
                     base_text = f"{100.0 - float(var_ws):.1f}%"
-                    d_val = float(var_ws) - target_val
+                    d_val = self_play_delta_pct(float(var_ws), target_val, 4 if is_4p else 2)
                     delta_text = f"{d_val:+.1f}%"
                     delta_col = "var(--pipeline-green)" if d_val > 0.5 else ("var(--pipeline-red)" if d_val < -0.5 else "var(--pipeline-amber)")
                 if played >= 5 and var_ws is not None:
@@ -6915,7 +6926,7 @@ def render_html_with_state(template_html: str, data: Optional[Dict[str, Any]] = 
                 if var_ws is not None:
                     cand_text = f"{float(var_ws):.1f}%"
                     base_text = f"{100.0 - float(var_ws):.1f}%"
-                    d_val = float(var_ws) - target_val
+                    d_val = self_play_delta_pct(float(var_ws), target_val, 4 if is_4p else 2)
                     delta_text = f"{d_val:+.1f}%"
                     delta_col = "var(--pipeline-green)" if d_val > 0.5 else ("var(--pipeline-red)" if d_val < -0.5 else "var(--pipeline-amber)")
                 z_score = m.get("z_score")
@@ -6933,7 +6944,7 @@ def render_html_with_state(template_html: str, data: Optional[Dict[str, Any]] = 
             if var_ws is not None and g_val > 0:
                 cand_text = f"{float(var_ws):.1f}%"
                 base_text = f"{100.0 - float(var_ws):.1f}%"
-                d_val = float(var_ws) - target_val
+                d_val = self_play_delta_pct(float(var_ws), target_val, 4 if is_4p else 2)
                 delta_text = f"{d_val:+.1f}%"
                 delta_col = "var(--pipeline-green)" if d_val > 0.5 else ("var(--pipeline-red)" if d_val < -0.5 else "var(--pipeline-amber)")
             dur = m.get("duration_sec")

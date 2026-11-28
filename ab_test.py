@@ -182,6 +182,18 @@ def get_statistical_thresholds(total_played: int, num_snakes: int, z_crit: float
     return high_stop, low_stop
 
 
+def self_play_delta_pct(win_share: float, target_share: float, num_snakes: int) -> float:
+    """Self-play delta for display/ledger purposes.
+
+    Duels have a single baseline opponent, so the head-to-head delta is
+    candidate win share minus baseline win share (which is 100 - candidate).
+    4-player modes keep the excess-over-parity delta.
+    """
+    if num_snakes == 2:
+        return win_share - (100.0 - win_share)
+    return win_share - target_share
+
+
 def compute_z_score(win_share: float, total_played: int, num_snakes: int) -> Tuple[float, float]:
     """
     Computes standard error and z-score vs parity.
@@ -3155,7 +3167,8 @@ def run_ab_test_engine(
 
         self_play_deltas = []
         for r in matrix_results:
-            d = f"{r['mode']}: {r['var_win_share'] - r['target_share']:+.1f}%"
+            mode_delta = self_play_delta_pct(r["var_win_share"], r["target_share"], r.get("num_snakes", 2))
+            d = f"{r['mode']}: {mode_delta:+.1f}%"
             if r.get("num_snakes") == 4 and r.get("cand_mean_pts") is not None and r.get("base_mean_pts") is not None:
                 d += f" (pts {r['cand_mean_pts']:.2f}/{r['base_mean_pts']:.2f})"
             if r.get("verdict_sealed"):
@@ -3198,7 +3211,8 @@ def run_ab_test_engine(
     # ── Stage 4 Self-Play Completion: Acceptance / Verdict Evaluation ──
     self_play_deltas = []
     for r in matrix_results:
-        d = f"{r['mode']}: {r['var_win_share'] - r['target_share']:+.1f}%"
+        mode_delta = self_play_delta_pct(r["var_win_share"], r["target_share"], r.get("num_snakes", 2))
+        d = f"{r['mode']}: {mode_delta:+.1f}%"
         if r.get("num_snakes") == 4 and r.get("cand_mean_pts") is not None and r.get("base_mean_pts") is not None:
             d += f" (pts {r['cand_mean_pts']:.2f}/{r['base_mean_pts']:.2f})"
         if r.get("verdict_sealed"):
