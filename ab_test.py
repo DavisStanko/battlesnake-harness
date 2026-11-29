@@ -1025,19 +1025,9 @@ def _setup_pool_initial_board(
     cardinals = [(mn, md), (md, mn), (md, mx), (mx, md)]
 
     def initial_body(head: Tuple[int, int]) -> List[Dict[str, int]]:
-        center = ((width - 1) // 2, (height - 1) // 2)
-        dx, dy = center[0] - head[0], center[1] - head[1]
-        if abs(dx) >= abs(dy) and dx:
-            step = (1 if dx > 0 else -1, 0)
-        else:
-            step = (0, 1 if dy > 0 else -1)
-        body = [
-            {"x": head[0] + step[0] * offset, "y": head[1] + step[1] * offset}
-            for offset in range(3)
-        ]
-        if any(not (0 <= segment["x"] < width and 0 <= segment["y"] < height) for segment in body):
-            raise ValueError(f"Pool spawn body falls outside the board for head at {head}.")
-        return body
+        if not (0 <= head[0] < width and 0 <= head[1] < height):
+            raise ValueError(f"Pool spawn head falls outside the board at {head}.")
+        return [{"x": head[0], "y": head[1]} for _ in range(3)]
 
     if num_snakes == 4:
         use_corners = ((game_num - 1) // 4) % 2 == 0
