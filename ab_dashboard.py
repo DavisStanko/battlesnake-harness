@@ -33,6 +33,14 @@ import webbrowser
 from pathlib import Path
 from typing import Tuple, Dict, Any, Optional, List
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from strategies.constants import TIME_BUDGET_SEC
+
+DEFAULT_TIME_MS = int(round(TIME_BUDGET_SEC * 1000))
+
 _HISTORY_CACHE: Optional[list] = None
 _HISTORY_MTIME: float = 0.0
 
@@ -243,7 +251,7 @@ def calculate_eta(
         total_pos = depth_info.get("total_positions", 12) or 12
         completed_pos = depth_info.get("completed_positions", current_played) or current_played
         rem_pos = max(0, total_pos - completed_pos)
-        time_ms = depth_info.get("time_ms", 450) or 450
+        time_ms = depth_info.get("time_ms", DEFAULT_TIME_MS) or DEFAULT_TIME_MS
         repeats = depth_info.get("repeats", 5) or 5
         live_spp = (current_mode_elapsed / completed_pos) if (completed_pos > 0 and current_mode_elapsed > 0) else None
         budget_spp = (repeats * 2 * time_ms) / 1000.0
@@ -1668,7 +1676,7 @@ class DashboardState:
         self.depth_data: Dict[str, Any] = {
             "completed_positions": 0,
             "total_positions": 12,
-            "time_ms": 450,
+            "time_ms": DEFAULT_TIME_MS,
             "repeats": 5,
             "median_var_depth": 0.0,
             "median_base_depth": 0.0,
@@ -1844,7 +1852,7 @@ class DashboardState:
                     self.depth_data = {
                         "completed_positions": 0,
                         "total_positions": 12,
-                        "time_ms": 450,
+                        "time_ms": DEFAULT_TIME_MS,
                         "repeats": 5,
                         "median_var_depth": 0.0,
                         "median_base_depth": 0.0,
@@ -1981,7 +1989,7 @@ class DashboardState:
                 self.depth_data = {
                     "total_positions": payload.get("total_positions", 12),
                     "completed_positions": 0,
-                    "time_ms": payload.get("time_ms", 450),
+                    "time_ms": payload.get("time_ms", DEFAULT_TIME_MS),
                     "repeats": payload.get("repeats", 5),
                     "median_var_depth": 0.0,
                     "median_base_depth": 0.0,

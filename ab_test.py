@@ -59,6 +59,7 @@ import importlib.util
 from ab_dashboard import DashboardClient, ensure_dashboard_running
 from simulator import simulate_turn
 import zoo_adapter
+from strategies.constants import TIME_BUDGET_SEC
 
 if (HARNESS_DIR.parent / "strategies").exists():
     DEFAULT_BASELINE_MODULE: str = "strategies.strategy_baseline"
@@ -2778,7 +2779,7 @@ def run_ab_test_engine(
     else:
         print("[2/3] Executing Stage 2 Fixed-Position Depth Benchmark Suite...")
         from harness.depth_test import run_depth_test, format_depth_markdown_table, DEFAULT_FIXTURES_DIR
-        depth_budget_sec = getattr(_strategy_baseline, "TIME_BUDGET_SEC", 0.450)
+        depth_budget_sec = getattr(_strategy_baseline, "TIME_BUDGET_SEC", TIME_BUDGET_SEC)
         depth_time_ms = int(depth_budget_sec * 1000)
         print(f"      Testing {len(active_matrix) * 3} standard position fixtures ({depth_time_ms}ms, 5 interleaved repeats per side)...")
         depth_ok, depth_results = run_depth_test(

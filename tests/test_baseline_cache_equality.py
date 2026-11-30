@@ -12,6 +12,7 @@ from pathlib import Path
 import unittest
 
 from strategies import strategy_baseline
+from strategies.constants import TIME_BUDGET_SEC
 
 POSITIONS_DIR = Path(__file__).resolve().parent.parent / "positions"
 
@@ -26,7 +27,7 @@ class TestBaselineCacheEquality(unittest.TestCase):
     def setUp(self) -> None:
         self.fixtures = sorted(POSITIONS_DIR.glob("*.json"))
         self.assertTrue(len(self.fixtures) > 0, "No fixture files found in harness/positions/")
-        self._orig_budget = getattr(strategy_baseline, "TIME_BUDGET_SEC", 0.45)
+        self._orig_budget = getattr(strategy_baseline, "TIME_BUDGET_SEC", TIME_BUDGET_SEC)
         strategy_baseline.TIME_BUDGET_SEC = 0.03
 
     def tearDown(self) -> None:

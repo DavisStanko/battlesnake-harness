@@ -8,7 +8,7 @@ Provides deterministic, reproducible benchmarking across standardized game posit
    (standard, constrictor, royale, duel) and captures full Battlesnake game states
    at turns 25, 50, and 75 into harness/positions/.
 
-2. Test Mode (--baseline <strategy> --variant <strategy> --time-ms 450 --repeats 5):
+2. Test Mode (--baseline <strategy> --variant <strategy> --time-ms <ms> --repeats 5):
    Evaluates baseline and variant strategies on each fixture under identical time budgets
    and live-server thread settings. Runs interleaved baseline/variant trials and computes
    medians per position for:
@@ -43,6 +43,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from strategies.constants import TIME_BUDGET_SEC
+
 from harness.ab_test import (
     load_strategy_module,
     _setup_initial_board,
@@ -56,7 +58,7 @@ from harness.ab_dashboard import ensure_dashboard_running
 DEFAULT_FIXTURES_DIR = Path(__file__).resolve().parent / "positions"
 DEFAULT_MODES = ["standard", "constrictor", "royale", "duel"]
 DEFAULT_TURNS = [25, 50, 75]
-DEFAULT_TIME_MS = 450
+DEFAULT_TIME_MS = int(round(TIME_BUDGET_SEC * 1000))
 DEFAULT_REPEATS = 5
 DEFAULT_WORKERS = min(os.cpu_count() or 4, 7)
 
@@ -120,7 +122,7 @@ def generate_fixtures(
 
     # Load baseline strategy for generation with 35ms moves (accurate survival path)
     base_mod = load_strategy_module("strategies.strategy_baseline")
-    orig_budget = getattr(base_mod, "TIME_BUDGET_SEC", 0.450)
+    orig_budget = getattr(base_mod, "TIME_BUDGET_SEC", TIME_BUDGET_SEC)
     base_mod.TIME_BUDGET_SEC = 0.035
 
     try:
