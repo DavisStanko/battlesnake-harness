@@ -4,7 +4,7 @@ Statistically rigorous A/B testing harness and in-process simulation engine for 
 
 ## Overview
 
-- **Pre-flight + 3-Stage Pipeline**: A single `ab_test.py` run executes the external snakecheck pre-flight, a fixed-position depth benchmark, the external zoo pool gate, and the self-play matrix, in order, with each gate gating the next.
+- **Integrated 4-Stage Pipeline**: A single `ab_test.py` run executes unit tests, a fixed-position depth benchmark, the external zoo pool gate, and the self-play matrix, in order, with each stage gating the next.
 - **Headless In-Process Simulation**: High-speed parallel game evaluation via multiprocessing without HTTP overhead.
 - **Official Rules Support**: Standard, Constrictor, Royale, and Wrapped game modes.
 - **Statistical Rigor**: Sequential testing with dynamic continuous early-stop cutoffs ($z = \pm 2.80$) and one-sided $95\%$ significance gates ($z \ge 1.645$) at the game cap.
@@ -37,21 +37,21 @@ python ab_test.py --desc "Starter variant improvement test" --target IMPROVEMENT
 
 ## The Pipeline
 
-**Pre-flight — Snakecheck.** The variant is served over HTTP on a local port and `snakecheck/snakecheck.py` runs against it as an external subprocess. Any failure aborts the run before Stage 1 and prints the failed scenario lines.
+**Stage 1 — Unit Tests.** The full strategy test suite (`tests/test_strategy.py`) must pass. Any failure stops the run.
 
-**Stage 1 — Depth Benchmark.** Fixed-position fixtures (turns 25, 50, 75 across all four modes) searched under identical time budgets, interleaved, reported as medians. For parity-class targets (PARITY, BUG FIX, HARNESS VERIFICATION) this stage is a strict non-regression gate: variant median depth must not drop below baseline in any mode, per-mode NPS ratio must be $\ge 0.90\times$, and the overall NPS ratio must be $\ge 0.95\times$. For IMPROVEMENT targets the stage is informational only — the matrix decides.
+**Stage 2 — Depth Benchmark.** Fixed-position fixtures (turns 25, 50, 75 across all four modes) searched under identical time budgets, interleaved, reported as medians. For parity-class targets (PARITY, BUG FIX, HARNESS VERIFICATION) this stage is a strict non-regression gate: variant median depth must not drop below baseline in any mode, per-mode NPS ratio must be $\ge 0.90\times$, and the overall NPS ratio must be $\ge 0.95\times$. For IMPROVEMENT targets the stage is informational only — the matrix decides.
 
-**Stage 2 — Zoo Pool Gate.** Candidate and baseline are each evaluated against the external pool (`pool_snakes.json`, 50 paired games per mode with Common Random Numbers). Any regression ($z \le -1.645$, $\Delta < 0$) fast-aborts the run before Stage 3.
+**Stage 3 — Zoo Pool Gate.** Candidate and baseline are each evaluated against the external pool (`pool_snakes.json`, 50 paired games per mode with Common Random Numbers). Any regression ($z \le -1.645$, $\Delta < 0$) fast-aborts the run before Stage 4.
 
-**Stage 3 — Self-Play Matrix.** Variant against baseline clones, up to 200 games per mode ($p_0 = 25\%$ win share in 4P, $50\%$ in Duel; 4P modes judged on placement points). Outcomes are per mode: KEEP, PARITY, or REVERT. Sequential evaluation starts at 30 games and runs after every game: dynamic early-stop thresholds correspond to $z = \pm 2.80$ (nominal anchors $60\%/40\%$ in 1v1, $35\%/18\%$ in 4P). At the 200-game cap, KEEP requires win share at or above the keep threshold with $z \ge 1.645$ (in 4P the variant must also have positive placement-point delta), $z \le -1.645$ is REVERT, and anything between is PARITY. A REVERT in any mode rejects the run outright. Self-play alone never accepts a change; PARITY and IMPROVEMENT targets require pool-gate confirmation plus fresh-seed replication (`AGENTS.md` §3).
+**Stage 4 — Self-Play Matrix.** Variant against baseline clones, up to 200 games per mode ($p_0 = 25\%$ win share in 4P, $50\%$ in Duel; 4P modes judged on placement points). Outcomes are per mode: KEEP, PARITY, or REVERT. Sequential evaluation starts at 30 games and runs after every game: dynamic early-stop thresholds correspond to $z = \pm 2.80$ (nominal anchors $60\%/40\%$ in 1v1, $35\%/18\%$ in 4P). At the 200-game cap, KEEP requires win share at or above the keep threshold with $z \ge 1.645$ (in 4P the variant must also have positive placement-point delta), $z \le -1.645$ is REVERT, and anything between is PARITY. A REVERT in any mode rejects the run outright. Self-play alone never accepts a change; PARITY and IMPROVEMENT targets require pool-gate confirmation plus fresh-seed replication (`AGENTS.md` §3).
 
 ## Targets & Acceptance
 
 | Target | Acceptance requires |
 | :--- | :--- |
 | **IMPROVEMENT** | Matrix non-regression with `KEEP` in >= 1 mode, plus pool $\Delta > 0$ with $z \ge 1.645$ and fresh-seed replication of the pool result. |
-| **PARITY** | Stage 1 depth/NPS non-regression, Stage 2 pool $z > -1.645$ + fresh-seed replication, and Stage 3 matrix KEEP or PARITY. |
-| **BUG FIX** | Pool exemption (Rule 3): a snakecheck scenario that fails before the fix — reproducing the fatal illegal move or crash — and passes after it, plus pool and self-play non-regression ($z > -1.645$) without fresh-seed pool replication. |
+| **PARITY** | Stage 2 depth/NPS non-regression, Stage 3 pool $z > -1.645$ + fresh-seed replication, and Stage 4 matrix KEEP or PARITY. |
+| **BUG FIX** | Pool exemption (Rule 3): a fixture test that fails before the fix — reproducing the fatal illegal move or crash — and passes after it, covered by a unit test in `tests/test_strategy.py`, plus pool and self-play non-regression ($z > -1.645$) without fresh-seed pool replication. |
 | **HARNESS VERIFICATION** | Verifies harness behaviour itself; no strategy acceptance. |
 
 Every experiment is recorded in `results_ledger.csv`, whatever the outcome.
@@ -73,7 +73,7 @@ The harness can evaluate strategies against a pool of external community snakes 
    ]
    ```
 
-3. The pool gate runs as Stage 2 of the pipeline, using `pool_snakes.json` by default. Pass `--pool` to use a different pool configuration:
+3. The pool gate runs as Stage 3 of the pipeline, using `pool_snakes.json` by default. Pass `--pool` to use a different pool configuration:
    ```bash
    python ab_test.py --pool pool.json --pool-games 50 --modes duel,standard --target PARITY --desc "Candidate vs Zoo Pool"
    ```
@@ -82,7 +82,7 @@ Pool mode runs two evaluations using an identical seed stream (Common Random Num
 
 ## Fixed-Position Depth Tester
 
-To isolate algorithmic and move-ordering performance from game variance, the harness includes a fixed-position depth tester (`depth_test.py`), which also runs as Stage 1 of the pipeline:
+To isolate algorithmic and move-ordering performance from game variance, the harness includes a fixed-position depth tester (`depth_test.py`), which also runs as Stage 2 of the pipeline:
 
 1. **Fixture Generation**:
    Snapshots full game states at turns 25, 50, and 75 across all four game modes into `positions/`:
@@ -107,14 +107,15 @@ The live dashboard (`ab_dashboard.py`) runs at `http://localhost:8888`:
 python ab_dashboard.py --port 8888
 ```
 
-- **3-Stage Pipeline Rail**: Live status tracking across Depth Benchmark → Zoo Pool Gate → Self-Play Matrix, gated by the snakecheck pre-flight.
+- **4-Stage Pipeline Rail**: Live status tracking across Unit Tests → Depth Benchmark → Zoo Pool Gate → Self-Play Matrix.
 - **Standardized Chip Taxonomy**:
   - **Individual Rows & Overall Stage Rails**: Strictly `QUEUED` (neutral grey), `WORSE` (red), `BETTER` (green), and `EQUAL` (amber/yellow) across all individual test rows, mode rows, and stage rail cards.
   - **Header Status Badge**: Displays the overall run status: `IDLE`, `RUNNING`, `WORSE`, `BETTER`, or `EQUAL` alongside the target chip (`🎯 PARITY`, `🎯 IMPROVEMENT`, etc.).
   - **Run History Verdict**: Text is strictly `KEPT` or `REVERTED`, color-coded to reflect outcome quality: green for improvement (`BETTER`), yellow for parity (`EQUAL`, e.g. equal but reverted), and red for regression (`WORSE`).
 - **Normalized Stage Card Sizing**:
-  - Cards 1 (Depth Benchmark), 2 (Zoo Pool Gate), and 3 (Self-Play Matrix) are locked to an identical normalized fixed height (275px panel, 220px body with `overflow-y: hidden`). Each fits all 4 standardized mode rows with **zero scrollbars, zero clipped text, and zero dead whitespace**.
-  - Stage inspection is directly addressable via query parameter or URL hash (`?stage=depth|self|pool` or `#depth`, `#pool`, etc.).
+  - Cards 2 (Depth Benchmark), 3 (Zoo Pool Gate), and 4 (Self-Play Matrix) are locked to an identical normalized fixed height (275px panel, 220px body with `overflow-y: hidden`). Each fits all 4 standardized mode rows with **zero scrollbars, zero clipped text, and zero dead whitespace**.
+  - Card 1 (Unit Tests) matches the exact outer container dimensions with scrollable body (`overflow-y: auto`) for all tactical tests.
+  - Stage inspection is directly addressable via query parameter or URL hash (`?stage=unit|depth|self|pool` or `#depth`, `#pool`, etc.).
 - **Headless Visual Verification**:
   - Fast, headless visual inspection is supported using Docker Chromium (`zenika/alpine-chrome`) to verify layout integrity, card sizing, and chip rendering before committing UI/CSS changes.
 - **Run History (10-Column Ledger)**: One row per recorded run (Date, Experiment, Tests, Depth, Src, Constrictor, Royale, Duel, Standard, Verdict). Stacks self-play and pool results in each mode column when both are present, labeled once per row in the Src column.
@@ -141,4 +142,4 @@ See `example_snakes/baseline.py` and `example_snakes/variant.py` for reference i
 
 ## License
 
-GNU General Public License v3. See [LICENSE](LICENSE) for details.
+This project uses the GPL-3.0 license. See the [LICENSE.md](LICENSE.md) file for details.
