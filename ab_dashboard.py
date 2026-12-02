@@ -711,11 +711,11 @@ def compute_completeness_line(data: Dict[str, Any]) -> str:
 
 def determine_interrupted_stage(data: Dict[str, Any]) -> str:
     """Determines which stage was active/interrupted when run aborted:
-    returns 'unit', 'depth', 'self', or 'pool'.
+    returns 'depth', 'self', or 'pool'.
     """
     reason = str(data.get("stop_reason") or "").lower()
-    if "unit" in reason or "pre-flight" in reason:
-        return "unit"
+    if "pre-flight" in reason:
+        return "depth"
     if "depth" in reason or "fixture" in reason:
         return "depth"
     if "pool" in reason or "zoo" in reason:
@@ -2253,11 +2253,6 @@ class DashboardState:
                         self.suite_start_time = self.start_time
                 tests_list = payload.get("tests")
                 if not tests_list:
-                    import sys
-                    mod = sys.modules.get("tests.test_strategy")
-                    if mod and hasattr(mod, "LAST_TEST_RECORDS") and getattr(mod, "LAST_TEST_RECORDS"):
-                        tests_list = getattr(mod, "LAST_TEST_RECORDS")
-                if not tests_list:
                     tests_list = []
                 tot = len(tests_list) if tests_list else payload.get("total", 0)
                 pas = sum(1 for t in tests_list if str(t.get("status", "")).upper() == "PASSED") if tests_list else payload.get("passed", tot)
@@ -3437,7 +3432,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 
     .stage-rail {
       display: grid;
-      grid-template-columns: repeat(4, 1fr);
+      grid-template-columns: repeat(3, 1fr);
       gap: 0.5rem;
       background: rgba(0, 0, 0, 0.45);
       border: 1px solid rgba(255, 255, 255, 0.08);
@@ -4165,17 +4160,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <span class="pipeline-title">⚡ Validation Pipeline</span>
     </div>
     <div class="stage-rail" id="stageRail">
-      <div class="stage-segment pending" id="railSegment-unit">
-        <span class="stage-seg-index">1</span>
-        <div class="stage-seg-info">
-          <span class="stage-seg-name">Unit Tests</span>
-          <span class="stage-seg-duration" id="railDuration-unit">--</span>
-        </div>
-        <span class="stage-seg-status matrix-status-queued" id="railStatus-unit">QUEUED</span>
-      </div>
-
       <div class="stage-segment pending" id="railSegment-depth">
-        <span class="stage-seg-index">2</span>
+        <span class="stage-seg-index">1</span>
         <div class="stage-seg-info">
           <span class="stage-seg-name">Depth Benchmark</span>
           <span class="stage-seg-duration" id="railDuration-depth">--</span>
@@ -4184,7 +4170,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       </div>
 
       <div class="stage-segment pending" id="railSegment-pool">
-        <span class="stage-seg-index">3</span>
+        <span class="stage-seg-index">2</span>
         <div class="stage-seg-info">
           <span class="stage-seg-name">Zoo Pool Gate</span>
           <span class="stage-seg-duration" id="railDuration-pool">--</span>
@@ -4193,7 +4179,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       </div>
 
       <div class="stage-segment active pending" id="railSegment-self">
-        <span class="stage-seg-index">4</span>
+        <span class="stage-seg-index">3</span>
         <div class="stage-seg-info">
           <span class="stage-seg-name">Self-Play Matrix</span>
           <span class="stage-seg-duration" id="railDuration-self">--</span>
@@ -4204,38 +4190,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 
     <!-- Stage Detail Panel (Expanded below rail, Requirement 1) -->
     <div class="stage-detail-panel" id="stageDetailPanel">
-      <!-- 1. Unit Tests Detail (Requirement 2) -->
-      <div class="stage-panel-content" id="panel-unit" style="display: none;">
-        <div class="stage-panel" id="unitCard">
-          <div class="panel-header" id="unitPanelHeader">
-            <div class="panel-header-title">
-              <span class="panel-header-icon">⚡</span>
-              <span>Tactical Unit Tests</span>
-            </div>
-          </div>
-
-          <div class="stage-panel-body">
-            <div id="unitEmptyWrap" style="display: none; text-align: center; color: var(--pipeline-text-muted); padding: 2.5rem; font-size: 0.95rem;">No data.</div>
-            <div id="unitAbortedWrap" style="display: none; text-align: center; color: var(--pipeline-amber); padding: 2.5rem; font-size: 0.95rem; font-family: 'JetBrains Mono', monospace;"></div>
-            <div id="unitTableWrap">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th class="th-right" style="width: 50px;">#</th>
-                    <th class="th-left">Test Name</th>
-                    <th class="th-right" style="width: 110px;">Status</th>
-                  </tr>
-                </thead>
-                <tbody id="unitTestsList">
-                  <!-- Dynamically populated test rows -->
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- 2. Depth Benchmark Detail -->
+      <!-- 1. Depth Benchmark Detail -->
       <div class="stage-panel-content" id="panel-depth" style="display: none;">
         <div class="stage-panel" id="depthCard">
           <div class="panel-header" id="depthPanelHeader">
@@ -4664,7 +4619,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 
   function determineInterruptedStage(data) {
     const reason = (data.stop_reason || '').toLowerCase();
-    if (reason.includes('unit') || reason.includes('pre-flight')) return 'unit';
+    if (reason.includes('pre-flight') || reason.includes('unit')) return 'depth';
     if (reason.includes('depth') || reason.includes('fixture')) return 'depth';
     if (reason.includes('pool') || reason.includes('zoo')) return 'pool';
     if (reason.includes('matrix') || reason.includes('self-play') || reason.includes('simulation')) return 'self';
@@ -4673,8 +4628,6 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     if (runType === 'depth') return 'depth';
     if (runType === 'pool') return 'pool';
 
-    const unitData = data.unit_tests_data || {};
-    if (unitData.status === 'FAILED' || (unitData.total && (unitData.passed || 0) < unitData.total)) return 'unit';
     const depthData = data.depth_data || {};
     if (!depthData.completed_positions || depthData.completed_positions < 12) return 'depth';
 
@@ -5124,7 +5077,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   function selectStage(stageId) {
     userSelectedStage = true;
     activeStage = stageId;
-    ['unit', 'depth', 'self', 'pool'].forEach(id => {
+    ['depth', 'self', 'pool'].forEach(id => {
       const seg = document.getElementById(`railSegment-${id}`);
       const panel = document.getElementById(`panel-${id}`);
       if (seg) {
@@ -5140,7 +5093,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   function autoSelectStage(stageId) {
     if (userSelectedStage) return;
     activeStage = stageId;
-    ['unit', 'depth', 'self', 'pool'].forEach(id => {
+    ['depth', 'self', 'pool'].forEach(id => {
       const seg = document.getElementById(`railSegment-${id}`);
       const panel = document.getElementById(`panel-${id}`);
       if (seg) {
@@ -5657,7 +5610,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       unitStatus = 'QUEUED';
     } else if (data.stop_type === 'TEST_FAILURE' || unitData.status === 'FAILED' || unitData.status === 'FAIL' || (isAborted && interruptedStage === 'unit')) {
       unitStatus = 'FAIL';
-      autoSelectStage('unit');
+      autoSelectStage('depth');
     } else if (unitData.status === 'PASSED' || unitData.status === 'DONE' || unitData.status === 'PASS' || (data.total_played > 0) || (isComplete && data.stop_type !== 'TEST_FAILURE')) {
       unitStatus = 'PASS';
       if (!unitData.duration_sec || unitData.duration_sec <= 0) {
@@ -5666,7 +5619,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     } else if (unitData.status === 'RUNNING' || (isRunning && data.total_played === 0 && !depth.completed_positions)) {
       unitStatus = 'RUNNING';
       unitDur = isRunning ? formatDuration(TimerStore.getSnapshot(TimerStore.lastRenderedSuiteSec).suiteElapsed, true) : formatDuration(data.elapsed_seconds || 0, true);
-      autoSelectStage('unit');
+      autoSelectStage('depth');
     } else {
       unitStatus = 'QUEUED';
     }
@@ -6518,7 +6471,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         const urlParams = new URLSearchParams(window.location.search);
         currentHash = urlParams.get('stage') || (window.location.hash || '').replace('#', '');
       } catch (err) {}
-      if (['unit', 'depth', 'self', 'pool'].includes(currentHash)) {
+      if (['depth', 'self', 'pool'].includes(currentHash)) {
         selectStage(currentHash);
       }
       lastSeenRunType = runType;
@@ -6676,7 +6629,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     }
   }
 
-  ['unit', 'depth', 'self', 'pool'].forEach(id => {
+  ['depth', 'self', 'pool'].forEach(id => {
     const el = document.getElementById(`railSegment-${id}`);
     if (el) el.addEventListener('click', () => selectStage(id));
   });
@@ -6709,7 +6662,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   window.addEventListener('unload', stopUnifiedTimers);
 
   const initialHash = (window.location.hash || '').replace('#', '');
-  if (['unit', 'depth', 'self', 'pool'].includes(initialHash)) {
+  if (['depth', 'self', 'pool'].includes(initialHash)) {
     selectStage(initialHash);
   }
 
@@ -7192,10 +7145,10 @@ def render_html_with_state(template_html: str, data: Optional[Dict[str, Any]] = 
     )
 
     active_stage = "self"
-    if requested_stage in ("unit", "depth", "self", "pool"):
+    if requested_stage in ("depth", "self", "pool"):
         active_stage = requested_stage
-    elif status == "TEST_FAILURE" or (unit_data.get("status") == "FAILED"):
-        active_stage = "unit"
+    elif status == "TEST_FAILURE":
+        active_stage = "depth"
     elif run_type == "depth":
         active_stage = "depth"
     elif run_type == "pool":
@@ -7213,7 +7166,6 @@ def render_html_with_state(template_html: str, data: Optional[Dict[str, Any]] = 
             f'<div class="stage-panel-content" id="panel-{active_stage}" style="display: block;">'
         )
 
-    unit_active = " active" if active_stage == "unit" else ""
     depth_active = " active" if active_stage == "depth" else ""
     matrix_active = " active" if active_stage == "self" else ""
     pool_active = " active" if active_stage == "pool" else ""
@@ -7281,17 +7233,7 @@ def render_html_with_state(template_html: str, data: Optional[Dict[str, Any]] = 
             return "equal", "EQUAL"
         return "worse", "WORSE"
 
-    # Unit Tests and Depth Benchmark stage rail presentation
-    unit_status = unit_data.get("status", "PASSED" if is_running else ("QUEUED" if is_empty else "PENDING"))
-    unit_dur = unit_data.get("duration_sec")
-    unit_dur_str = format_duration(float(unit_dur), allow_decimal=True) if unit_dur else ("0:08" if is_running else "--")
-    unit_status_clean = "passed" if unit_status in ("PASSED", "DONE", "PASS") else ("failed" if unit_status in ("FAILED", "FAIL") else ("running" if unit_status == "RUNNING" else "queued"))
-    unit_status_text = "PASS" if unit_status in ("PASSED", "DONE", "PASS") else ("FAIL" if unit_status in ("FAILED", "FAIL") else ("RUNNING" if unit_status == "RUNNING" else "QUEUED"))
-    out = out.replace(
-        '<div class="stage-segment pending" id="railSegment-unit">\n        <span class="stage-seg-index">1</span>\n        <div class="stage-seg-info">\n          <span class="stage-seg-name">Unit Tests</span>\n          <span class="stage-seg-duration" id="railDuration-unit">--</span>\n        </div>\n        <span class="stage-seg-status matrix-status-queued" id="railStatus-unit">QUEUED</span>\n      </div>',
-        f'<div class="stage-segment {unit_status_clean}{unit_active}" id="railSegment-unit">\n        <span class="stage-seg-index">1</span>\n        <div class="stage-seg-info">\n          <span class="stage-seg-name">Unit Tests</span>\n          <span class="stage-seg-duration" id="railDuration-unit">{unit_dur_str}</span>\n        </div>\n        <span class="stage-seg-status matrix-status-{unit_status_clean}" id="railStatus-unit">{unit_status_text}</span>\n      </div>'
-    )
-
+    # Depth Benchmark stage rail presentation
     # Depth rail
     depth_data = data.get("depth_data") or {}
     depth_dur = depth_data.get("duration_sec")
@@ -7448,16 +7390,16 @@ def render_html_with_state(template_html: str, data: Optional[Dict[str, Any]] = 
         pool_dur_str = "--"
 
     out = out.replace(
-        '<div class="stage-segment pending" id="railSegment-depth">\n        <span class="stage-seg-index">2</span>\n        <div class="stage-seg-info">\n          <span class="stage-seg-name">Depth Benchmark</span>\n          <span class="stage-seg-duration" id="railDuration-depth">--</span>\n        </div>\n        <span class="stage-seg-status matrix-status-queued" id="railStatus-depth">QUEUED</span>\n      </div>',
-        f'<div class="stage-segment {depth_status_clean}{depth_active}" id="railSegment-depth">\n        <span class="stage-seg-index">2</span>\n        <div class="stage-seg-info">\n          <span class="stage-seg-name">Depth Benchmark</span>\n          <span class="stage-seg-duration" id="railDuration-depth">{depth_dur_str}</span>\n        </div>\n        <span class="stage-seg-status matrix-status-{depth_status_clean}" id="railStatus-depth">{depth_status_text}</span>\n      </div>'
+        '<div class="stage-segment pending" id="railSegment-depth">\n        <span class="stage-seg-index">1</span>\n        <div class="stage-seg-info">\n          <span class="stage-seg-name">Depth Benchmark</span>\n          <span class="stage-seg-duration" id="railDuration-depth">--</span>\n        </div>\n        <span class="stage-seg-status matrix-status-queued" id="railStatus-depth">QUEUED</span>\n      </div>',
+        f'<div class="stage-segment {depth_status_clean}{depth_active}" id="railSegment-depth">\n        <span class="stage-seg-index">1</span>\n        <div class="stage-seg-info">\n          <span class="stage-seg-name">Depth Benchmark</span>\n          <span class="stage-seg-duration" id="railDuration-depth">{depth_dur_str}</span>\n        </div>\n        <span class="stage-seg-status matrix-status-{depth_status_clean}" id="railStatus-depth">{depth_status_text}</span>\n      </div>'
     )
     out = out.replace(
-        '<div class="stage-segment pending" id="railSegment-pool">\n        <span class="stage-seg-index">3</span>\n        <div class="stage-seg-info">\n          <span class="stage-seg-name">Zoo Pool Gate</span>\n          <span class="stage-seg-duration" id="railDuration-pool">--</span>\n        </div>\n        <span class="stage-seg-status matrix-status-queued" id="railStatus-pool">QUEUED</span>\n      </div>',
-        f'<div class="stage-segment {pool_rail_class}{pool_active}" id="railSegment-pool">\n        <span class="stage-seg-index">3</span>\n        <div class="stage-seg-info">\n          <span class="stage-seg-name">Zoo Pool Gate</span>\n          <span class="stage-seg-duration" id="railDuration-pool">{pool_dur_str}</span>\n        </div>\n        <span class="stage-seg-status matrix-status-{pool_rail_status.lower().replace(" ", "-")}" id="railStatus-pool">{pool_rail_status}</span>\n      </div>'
+        '<div class="stage-segment pending" id="railSegment-pool">\n        <span class="stage-seg-index">2</span>\n        <div class="stage-seg-info">\n          <span class="stage-seg-name">Zoo Pool Gate</span>\n          <span class="stage-seg-duration" id="railDuration-pool">--</span>\n        </div>\n        <span class="stage-seg-status matrix-status-queued" id="railStatus-pool">QUEUED</span>\n      </div>',
+        f'<div class="stage-segment {pool_rail_class}{pool_active}" id="railSegment-pool">\n        <span class="stage-seg-index">2</span>\n        <div class="stage-seg-info">\n          <span class="stage-seg-name">Zoo Pool Gate</span>\n          <span class="stage-seg-duration" id="railDuration-pool">{pool_dur_str}</span>\n        </div>\n        <span class="stage-seg-status matrix-status-{pool_rail_status.lower().replace(" ", "-")}" id="railStatus-pool">{pool_rail_status}</span>\n      </div>'
     )
     out = out.replace(
-        '<div class="stage-segment active pending" id="railSegment-self">\n        <span class="stage-seg-index">4</span>\n        <div class="stage-seg-info">\n          <span class="stage-seg-name">Self-Play Matrix</span>\n          <span class="stage-seg-duration" id="railDuration-self">--</span>\n        </div>\n        <span class="stage-seg-status matrix-status-queued" id="railStatus-self">QUEUED</span>\n      </div>',
-        f'<div class="stage-segment {matrix_rail_class}{matrix_active}" id="railSegment-self">\n        <span class="stage-seg-index">4</span>\n        <div class="stage-seg-info">\n          <span class="stage-seg-name">Self-Play Matrix</span>\n          <span class="stage-seg-duration" id="railDuration-self">{matrix_dur_str}</span>\n        </div>\n        <span class="stage-seg-status matrix-status-{matrix_rail_status.lower()}" id="railStatus-self">{matrix_rail_status}</span>\n      </div>'
+        '<div class="stage-segment active pending" id="railSegment-self">\n        <span class="stage-seg-index">3</span>\n        <div class="stage-seg-info">\n          <span class="stage-seg-name">Self-Play Matrix</span>\n          <span class="stage-seg-duration" id="railDuration-self">--</span>\n        </div>\n        <span class="stage-seg-status matrix-status-queued" id="railStatus-self">QUEUED</span>\n      </div>',
+        f'<div class="stage-segment {matrix_rail_class}{matrix_active}" id="railSegment-self">\n        <span class="stage-seg-index">3</span>\n        <div class="stage-seg-info">\n          <span class="stage-seg-name">Self-Play Matrix</span>\n          <span class="stage-seg-duration" id="railDuration-self">{matrix_dur_str}</span>\n        </div>\n        <span class="stage-seg-status matrix-status-{matrix_rail_status.lower()}" id="railStatus-self">{matrix_rail_status}</span>\n      </div>'
     )
 
     depth_rows_html = render_depth_mode_summary_rows(depth_data, active_modes=active_modes)
@@ -7883,14 +7825,6 @@ class DashboardClient:
         self.post_update(payload)
 
     def update_unit_tests(self, status: str = "PASSED", passed: Optional[int] = None, total: Optional[int] = None, details: str = "", duration_sec: float = 0.0, tests: Optional[List[Dict[str, Any]]] = None):
-        if tests is None:
-            try:
-                import sys
-                mod = sys.modules.get("tests.test_strategy")
-                if mod and hasattr(mod, "LAST_TEST_RECORDS") and getattr(mod, "LAST_TEST_RECORDS"):
-                    tests = getattr(mod, "LAST_TEST_RECORDS")
-            except Exception:
-                pass
         computed_total = len(tests) if tests else (total or 0)
         computed_passed = sum(1 for t in tests if str(t.get("status", "")).upper() == "PASSED") if tests else (passed if passed is not None else 0)
         payload = {

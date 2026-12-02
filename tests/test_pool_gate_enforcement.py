@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
-test_pool_gate_enforcement.py — Tests enforcing the 4-stage pipeline:
-Unit Tests -> Depth Benchmark -> Zoo Pool Gate (Stage 3) -> Self-Play Matrix (Stage 4).
+test_pool_gate_enforcement.py — Tests enforcing the 3-stage pipeline:
+Depth Benchmark (Stage 1) -> Zoo Pool Gate (Stage 2) -> Self-Play Matrix (Stage 3).
 
 Verifies:
-1. Stage 3 Pool Gate fails loudly if pool cannot run when target requires pool.
-2. Stage 3 Pool Gate REVERT immediately rejects the candidate without running self-play.
-3. Stage 3 Pool Gate PASS proceeds to Stage 4 Self-Play, recording both pool and self-play data.
+1. Stage 2 Pool Gate fails loudly if pool cannot run when target requires pool.
+2. Stage 2 Pool Gate REVERT immediately rejects the candidate without running self-play.
+3. Stage 2 Pool Gate PASS proceeds to Stage 3 Self-Play, recording both pool and self-play data.
 4. For EVAL_IMPROVEMENT, self-play parity results in REVERT (improvement not proven),
    while self-play KEEP results in KEEP acceptance.
 5. A Rule 3 BUG FIX completes without pool.
@@ -42,7 +42,7 @@ class TestPoolGateEnforcement(unittest.TestCase):
         self.temp_dir_obj.cleanup()
 
     @patch("ab_test.ensure_dashboard_running")
-    @patch("tests.test_strategy.run_variant_unit_tests", return_value=(True, "All passed"))
+    @patch("ab_test.run_snakecheck_preflight", return_value=(True, "All passed"))
     @patch("harness.depth_test.run_depth_test", return_value=(True, {"overall": {"passed": True}}))
     @patch("ab_test.print_matrix_summary")
     @patch("ab_test.append_results_ledger")
@@ -73,7 +73,7 @@ class TestPoolGateEnforcement(unittest.TestCase):
                 self.assertNotEqual(r.get("stop_type"), "MATRIX_COMPLETE")
 
     @patch("ab_test.ensure_dashboard_running")
-    @patch("tests.test_strategy.run_variant_unit_tests", return_value=(True, "All passed"))
+    @patch("ab_test.run_snakecheck_preflight", return_value=(True, "All passed"))
     @patch("harness.depth_test.run_depth_test", return_value=(True, {"overall": {"passed": True}}))
     @patch("ab_test.print_matrix_summary")
     @patch("ab_test.append_results_ledger")
@@ -116,7 +116,7 @@ class TestPoolGateEnforcement(unittest.TestCase):
         self.assertEqual(records[0]["stop_type"], "POOL_FAILED")
 
     @patch("ab_test.ensure_dashboard_running")
-    @patch("tests.test_strategy.run_variant_unit_tests", return_value=(True, "All passed"))
+    @patch("ab_test.run_snakecheck_preflight", return_value=(True, "All passed"))
     @patch("harness.depth_test.run_depth_test", return_value=(True, {"overall": {"passed": True}}))
     @patch("ab_test.print_matrix_summary")
     @patch("ab_test.append_results_ledger")
@@ -183,7 +183,7 @@ class TestPoolGateEnforcement(unittest.TestCase):
         self.assertEqual(records[0]["recommendation"], "PARITY")
 
     @patch("ab_test.ensure_dashboard_running")
-    @patch("tests.test_strategy.run_variant_unit_tests", return_value=(True, "All passed"))
+    @patch("ab_test.run_snakecheck_preflight", return_value=(True, "All passed"))
     @patch("harness.depth_test.run_depth_test", return_value=(True, {"overall": {"passed": True}}))
     @patch("ab_test.print_matrix_summary")
     @patch("ab_test.append_results_ledger")
@@ -265,7 +265,7 @@ class TestPoolGateEnforcement(unittest.TestCase):
         self.assertEqual(records[-1]["stop_type"], "MATRIX_COMPLETE")
 
     @patch("ab_test.ensure_dashboard_running")
-    @patch("tests.test_strategy.run_variant_unit_tests", return_value=(True, "All passed"))
+    @patch("ab_test.run_snakecheck_preflight", return_value=(True, "All passed"))
     @patch("harness.depth_test.run_depth_test", return_value=(True, {"overall": {"passed": True}}))
     @patch("ab_test.print_matrix_summary")
     @patch("ab_test.append_results_ledger")

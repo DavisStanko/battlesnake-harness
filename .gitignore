@@ -20,3 +20,8 @@ ab_results/
 .DS_Store
 .vscode/
 .idea/
+
+# Local replay fixtures and book snapshots
+constrictor_games/
+constrictor_opening_book*.json
+triage_fixtures/

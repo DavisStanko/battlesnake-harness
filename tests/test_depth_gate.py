@@ -151,7 +151,7 @@ class TestDepthGate(unittest.TestCase):
             flagged = results.get("flagged_regressions", [])
             self.assertEqual(len(flagged), 0)
 
-    @patch("tests.test_strategy.run_variant_unit_tests", return_value=(True, "All passed"))
+    @patch("ab_test.run_snakecheck_preflight", return_value=(True, "All passed"))
     @patch("ab_test.ensure_dashboard_running")
     @patch("ab_test.PROJECT_ROOT")
     @patch("ab_test._run_single_mode_simulation")

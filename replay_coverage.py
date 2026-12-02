@@ -10,7 +10,7 @@ Demonstrates how the book covers opening positions.
 
 Usage:
     python harness/replay_coverage.py
-    python harness/replay_coverage.py --book harness/constrictor_opening_book.json
+    python harness/replay_coverage.py --book book/constrictor_opening_book.json
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ from strategies.strategy_baseline import _py_state_to_c
 from strategies import opening_book
 
 DEFAULT_GAMES_DIR = os.path.join(os.path.dirname(__file__), "constrictor_games")
-DEFAULT_BOOK_PATH = os.path.join(os.path.dirname(__file__), "constrictor_opening_book.json")
+DEFAULT_BOOK_PATH = os.path.join(os.path.dirname(__file__), "..", "book", "constrictor_opening_book.json")
 
 
 def load_game_replay(path: str) -> Optional[Dict[str, Any]]:

@@ -7,7 +7,7 @@ and high-speed in-process parallel simulation streaming live to the web dashboar
 
 Workflow:
 1. Deterministic Safety & Binary Verification:
-   - Runs full tactical unit test suite (tests/test_strategy.py).
+   - Runs the external snakecheck suite against the variant over HTTP.
    - Launches strategy servers and executes a 1-game smoke test with the official
      Battlesnake CLI binary to verify Flask routing, JSON contracts, and runtime health.
 2. Fast In-Process A/B Simulation:
@@ -1473,6 +1473,36 @@ def kill_servers(*procs: subprocess.Popen) -> None:
                 pass
 
 
+def run_snakecheck_preflight(python_bin: str, port: int) -> Tuple[bool, str]:
+    """Serve the variant over HTTP and gate the run on the external snakecheck tool."""
+    checker = PROJECT_ROOT / "snakecheck" / "snakecheck.py"
+    if not checker.exists():
+        return False, f"snakecheck not found at {checker}"
+
+    proc = None
+    try:
+        proc = launch_server(python_bin, STRATEGY_VARIANT, port)
+        base_url = f"http://127.0.0.1:{port}"
+        if not wait_for_server(base_url, timeout=10.0):
+            return False, f"Variant server failed to respond at {base_url}"
+
+        res = subprocess.run(
+            [python_bin, str(checker), base_url],
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+        output = (res.stdout or "") + (res.stderr or "")
+        print(output.rstrip())
+        if res.returncode != 0:
+            return False, output.strip()
+        return True, "OK"
+    except Exception as exc:  # noqa: BLE001 - report any launch/check failure
+        return False, f"snakecheck pre-flight exception: {exc}"
+    finally:
+        kill_servers(proc)
+
+
 def run_binary_smoke_test(
     cli_path: str,
     python_bin: str,
@@ -1939,7 +1969,7 @@ def print_matrix_summary(
     if depth_results:
         from harness.depth_test import format_depth_markdown_table
         print()
-        print("Depth Benchmark Scorecard (Stage 2 - Table for PR body):")
+        print("Depth Benchmark Scorecard (Stage 1 - Table for PR body):")
         print(format_depth_markdown_table(depth_results))
     print(sep)
     print()
@@ -2451,8 +2481,8 @@ def parse_selected_modes(raw_modes: str) -> List[Dict[str, Any]]:
     CAUTION & WARNING:
       Running an isolated subset of modes (e.g. '--modes royale') saves substantial execution
       time during mode-specific hypothesis exploration. However, running isolated mode tests
-      risks introducing undetected regressions in omitted modes. Pre-flight unit tests
-      ALWAYS execute regardless of selected modes, but passing PRs into production/test
+      risks introducing undetected regressions in omitted modes. The snakecheck pre-flight
+      ALWAYS executes regardless of selected modes, but passing PRs into production/test
       must either run the full regression matrix ('--modes all') or explicitly justify
       why omitted modes are unaffected.
     """
@@ -2659,33 +2689,15 @@ def run_ab_test_engine(
             pool_games_per_mode=pool_games,
         )
 
-    # ── Step 1: Tactical Unit Tests ──
-    print("[1/3] Running strategy safety unit tests on variant...")
-    try:
-        from tests import test_strategy
-    except ImportError:
-        import test_strategy
-
-    if not hasattr(test_strategy, "run_variant_unit_tests"):
-        raise AttributeError("Module 'test_strategy' does not define 'run_variant_unit_tests'.")
-
-    unit_tests_result: Optional[Dict[str, Any]] = None
-    if dash_client is not None:
-        dash_client.update_unit_tests(status="RUNNING")
-    t_unit_start = time.perf_counter()
-    passed, test_msg = test_strategy.run_variant_unit_tests()
-    unit_dur = round(time.perf_counter() - t_unit_start, 2)
-    tests_list = getattr(test_strategy, "LAST_TEST_RECORDS", [])
-    total_tests = len(tests_list)
-    passed_tests = sum(1 for t in tests_list if str(t.get("status", "")).upper() == "PASSED")
-    unit_tests_result = {"status": "PASSED" if passed else "FAILED", "passed": passed_tests, "total": total_tests, "details": test_msg, "duration_sec": unit_dur, "tests": tests_list}
-    if not passed:
-        print(f"\n[❌] UNIT TEST SUITE FAILED FOR STRATEGY VARIANT!")
-        print(f"     Details: {test_msg}\n")
-        if dash_client is not None:
-            dash_client.update_unit_tests(status="FAILED", passed=passed_tests, total=total_tests, details=test_msg, duration_sec=unit_dur, tests=tests_list)
+    # ── Pre-flight: external snakecheck gate ──
+    print("[1/3] Running snakecheck pre-flight on variant...")
+    t_preflight_start = time.perf_counter()
+    preflight_ok, preflight_msg = run_snakecheck_preflight(python_bin, port_var)
+    preflight_dur = round(time.perf_counter() - t_preflight_start, 2)
+    if not preflight_ok:
+        print("\n[❌] SNAKECHECK PRE-FLIGHT FAILED FOR STRATEGY VARIANT!")
         stop_type = "TEST_FAILURE"
-        stop_reason = f"Unit test suite failed: {test_msg}"
+        stop_reason = f"snakecheck pre-flight failed: {preflight_msg}"
         recommendation = "TEST_FAILURE"
         results = {
             STRATEGY_BASELINE: {"wins": 0, "losses": 0, "draws": 0},
@@ -2694,14 +2706,12 @@ def run_ab_test_engine(
         history_path = save_run_history(
             STRATEGY_BASELINE, STRATEGY_VARIANT, 0, results,
             stop_type, stop_reason, recommendation, experiment_desc=desc,
-            unit_tests_data=unit_tests_result,
         )
-        dash_client.set_finished(stop_type, stop_reason, recommendation, str(history_path), duration_sec=unit_dur)
+        if dash_client is not None:
+            dash_client.set_finished(stop_type, stop_reason, recommendation, str(history_path), duration_sec=preflight_dur)
         print_summary(0, results, stop_type, stop_reason, history_path, experiment_desc=desc, recommendation=recommendation)
         return
-    if dash_client is not None:
-        dash_client.update_unit_tests(status="PASSED", details=test_msg, duration_sec=unit_dur)
-    print("  [✓] Strategy variant passed all tactical unit tests.\n")
+    print("  [✓] Variant passed the snakecheck pre-flight.\n")
 
     # ── Pre-flight Binary Smoke Test (skippable via --skip-smoke) ──
     if not skip_smoke:
@@ -2771,13 +2781,13 @@ def run_ab_test_engine(
 
     matrix_title = f"Selected Modes Matrix ({mode_names})" if is_partial_matrix else "Full 4-Mode Ranked Regression Matrix Suite"
 
-    # ── Step 2: Stage 2 Fixed-Position Depth Benchmark Suite (Unconditional) ──
+    # ── Step 1: Stage 1 Fixed-Position Depth Benchmark Suite (Unconditional) ──
     depth_results = checkpoint_data.get("depth_results")
     if depth_results:
-        print("[2/3] Stage 2 Depth Benchmark Suite (Loaded from checkpoint)...")
+        print("[1/3] Stage 1 Depth Benchmark Suite (Loaded from checkpoint)...")
         depth_ok = depth_results.get("overall", {}).get("passed", True)
     else:
-        print("[2/3] Executing Stage 2 Fixed-Position Depth Benchmark Suite...")
+        print("[1/3] Executing Stage 1 Fixed-Position Depth Benchmark Suite...")
         from harness.depth_test import run_depth_test, format_depth_markdown_table, DEFAULT_FIXTURES_DIR
         depth_budget_sec = getattr(_strategy_baseline, "TIME_BUDGET_SEC", TIME_BUDGET_SEC)
         depth_time_ms = int(depth_budget_sec * 1000)
@@ -2807,12 +2817,12 @@ def run_ab_test_engine(
     if not depth_ok:
         flagged = depth_results.get("flagged_regressions") or []
         flagged_str = ", ".join(flagged) if flagged else "depth or throughput regression"
-        print("\n[❌] CRITICAL: Stage 2 Fixed-Position Depth Benchmark FAILED!")
+        print("\n[❌] CRITICAL: Stage 1 Fixed-Position Depth Benchmark FAILED!")
         print(f"     Flagged regressions: {flagged_str}")
         print(f"     Target '{target}' mandates zero throughput or depth regressions. Aborting before matrix self-play.\n")
 
         stop_type = "REVERT"
-        stop_reason = f"Stage 2 Depth Benchmark failed ({flagged_str})"
+        stop_reason = f"Stage 1 Depth Benchmark failed ({flagged_str})"
         recommendation = "REVERT"
         results = {
             STRATEGY_BASELINE: {"wins": 0, "losses": 0, "draws": 0},
@@ -2822,19 +2832,18 @@ def run_ab_test_engine(
             STRATEGY_BASELINE, STRATEGY_VARIANT, 0, results,
             stop_type, stop_reason, recommendation, experiment_desc=desc,
             depth_results=depth_results,
-            unit_tests_data=unit_tests_result,
         )
         if dash_client is not None:
             dash_client.set_finished(stop_type, stop_reason, recommendation, str(history_path), duration_sec=time.perf_counter() - t_wall_start)
         print_summary(0, results, stop_type, stop_reason, history_path, experiment_desc=desc, recommendation=recommendation)
         return
 
-    # ── Stage 3: External Pool / Zoo Evaluation Gate (Fast Anti-Regression Filter) ──
+    # ── Stage 2: External Pool / Zoo Evaluation Gate (Fast Anti-Regression Filter) ──
     pool_data = checkpoint_data.get("pool_data")
     pool_stage_res = None
 
     if pool_data:
-        print("[3/4] Stage 3 External Pool Gate (Loaded from checkpoint)...")
+        print("[2/3] Stage 2 External Pool Gate (Loaded from checkpoint)...")
         pool_stage_res = {
             "success": True,
             "decision": "PARITY",
@@ -2843,7 +2852,7 @@ def run_ab_test_engine(
             "pool_data": pool_data,
         }
     else:
-        print("\n[3/4] Executing Stage 3 External Pool Evaluation Gate (Fast Anti-Regression Filter)...")
+        print("\n[2/3] Executing Stage 2 External Pool Evaluation Gate (Fast Anti-Regression Filter)...")
         pool_config_file = pool if pool is not None else DEFAULT_POOL_CONFIG_PATH
         try:
             pool_stage_res = run_pool_stage(
@@ -2893,7 +2902,6 @@ def run_ab_test_engine(
                 matrix_results=None,
                 game_mode=modes,
                 depth_results=depth_results,
-                unit_tests_data=unit_tests_result,
                 pool_data=pool_mode_stats,
             )
 
@@ -2940,10 +2948,10 @@ def run_ab_test_engine(
 
         checkpoint_data["pool_data"] = pool_stage_res.get("pool_data")
         save_checkpoint(results_dir, checkpoint_data)
-        print("  [✓] Stage 3 External Pool Gate passed (no regression vs zoo snakes).\n")
+        print("  [✓] Stage 2 External Pool Gate passed (no regression vs zoo snakes).\n")
 
-    # ── Stage 4: Self-Play Matrix (Proving Ground & Acceptor) ──
-    stage_header = "[4/4]"
+    # ── Stage 3: Self-Play Matrix (Proving Ground & Acceptor) ──
+    stage_header = "[3/3]"
     print(f"{stage_header} Executing {matrix_title}...")
     matrix_progress = [
         {
@@ -3137,7 +3145,6 @@ def run_ab_test_engine(
             matrix_results=matrix_results,
             game_mode=modes,
             depth_results=depth_results,
-            unit_tests_data=unit_tests_result,
         )
 
         dash_client.set_finished(overall_stop_type, overall_stop_reason, overall_recommendation, str(history_path), duration_sec=total_wall_sec)
@@ -3193,13 +3200,12 @@ def run_ab_test_engine(
             matrix_results=matrix_results,
             game_mode=modes,
             depth_results=depth_results,
-            unit_tests_data=unit_tests_result,
         )
         dash_client.set_finished(overall_stop_type, overall_stop_reason, overall_recommendation, str(history_path), duration_sec=total_wall_sec)
         clear_checkpoint(results_dir)
         return
 
-    # ── Stage 4 Self-Play Completion: Acceptance / Verdict Evaluation ──
+    # ── Stage 3 Self-Play Completion: Acceptance / Verdict Evaluation ──
     self_play_deltas = []
     for r in matrix_results:
         mode_delta = self_play_delta_pct(r["var_win_share"], r["target_share"], r.get("num_snakes", 2))
@@ -3224,7 +3230,7 @@ def run_ab_test_engine(
         if keep_modes:
             overall_recommendation = "KEEP"
             overall_stop_type = "MATRIX_COMPLETE"
-            overall_stop_reason = f"Passed all stages! Stage 3 Pool confirmed non-regression and Stage 4 Self-Play confirmed improvement in {len(keep_modes)} mode(s)."
+            overall_stop_reason = f"Passed all stages! Stage 2 Pool confirmed non-regression and Stage 3 Self-Play confirmed improvement in {len(keep_modes)} mode(s)."
         else:
             overall_recommendation = "REVERT"
             overall_stop_type = "MATRIX_PARITY_FAILED_TARGET"
@@ -3232,7 +3238,7 @@ def run_ab_test_engine(
     elif target == "DEPTH_IMPROVEMENT":
         overall_recommendation = "KEEP"
         overall_stop_type = "MATRIX_COMPLETE"
-        overall_stop_reason = f"Passed all stages! Stage 2 Depth Benchmark confirmed search gains and Stage 4 Self-Play confirmed non-regression ({len(keep_modes)} improved, {len(parity_modes)} at parity)."
+        overall_stop_reason = f"Passed all stages! Stage 1 Depth Benchmark confirmed search gains and Stage 3 Self-Play confirmed non-regression ({len(keep_modes)} improved, {len(parity_modes)} at parity)."
     else:  # PARITY, BUG FIX, HARNESS VERIFICATION
         overall_recommendation = "KEEP" if keep_modes else "PARITY"
         overall_stop_type = "MATRIX_COMPLETE"
@@ -3253,7 +3259,6 @@ def run_ab_test_engine(
         matrix_results=matrix_results,
         game_mode=modes,
         depth_results=depth_results,
-        unit_tests_data=unit_tests_result,
         pool_data=pool_mode_stats,
     )
 
@@ -3607,7 +3612,7 @@ def run_pool_stage(
     dash_client: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """
-    Executes Stage 4: External Pool Gate (+ automatic replication if criterion is met).
+    Executes Stage 2: External Pool Gate (+ automatic replication if criterion is met).
     Validates pool config and snake zoo reachability, failing loudly if not ready.
     """
     pool_file = Path(pool_config_path)
@@ -3725,13 +3730,13 @@ def run_pool_stage(
         unrun_names = [m["name"] if isinstance(m, dict) else str(m) for m in unrun_modes]
         if unrun_names:
             overall_reason = (
-                f"Stage 3 External pool evaluation confirmed regression in {revert_mode['name']} "
+                f"Stage 2 External pool evaluation confirmed regression in {revert_mode['name']} "
                 f"(z={revert_mode['z_score']:+.2f}, Δ={revert_mode['delta']:+.1f}%). "
                 f"Modes not run: {', '.join(unrun_names)}."
             )
         else:
             overall_reason = (
-                f"Stage 3 External pool evaluation confirmed regression in {revert_mode['name']} "
+                f"Stage 2 External pool evaluation confirmed regression in {revert_mode['name']} "
                 f"(z={revert_mode['z_score']:+.2f}, Δ={revert_mode['delta']:+.1f}%)."
             )
 
@@ -3768,7 +3773,7 @@ def run_pool_stage(
         }
 
     overall_decision = "KEEP" if len(round1_keeps) > 0 else "PARITY"
-    overall_reason = f"Passed Stage 3 External Pool Gate with zero regressions across {len(round1_stats)} mode(s)."
+    overall_reason = f"Passed Stage 2 External Pool Gate with zero regressions across {len(round1_stats)} mode(s)."
 
     return {
         "success": True,
@@ -3850,36 +3855,16 @@ def run_pool_benchmark(
     if ensure_dashboard_running is not None:
         dash_client = ensure_dashboard_running(port=dashboard_port)
 
-    # Step 1: Tactical unit tests
-    unit_tests_result: Optional[Dict[str, Any]] = None
-    print("[1/2] Running strategy safety unit tests on variant...")
-    try:
-        from tests import test_strategy
-    except ImportError:
-        import test_strategy
-
-    if not hasattr(test_strategy, "run_variant_unit_tests"):
-        raise AttributeError("Module 'test_strategy' does not define 'run_variant_unit_tests'.")
-
-    if dash_client is not None:
-        dash_client.update_unit_tests(status="RUNNING")
-    t_unit_start = time.perf_counter()
-    passed, test_msg = test_strategy.run_variant_unit_tests()
-    unit_dur = round(time.perf_counter() - t_unit_start, 2)
-    tests_list = getattr(test_strategy, "LAST_TEST_RECORDS", [])
-    total_tests = len(tests_list)
-    passed_tests = sum(1 for t in tests_list if str(t.get("status", "")).upper() == "PASSED")
-    unit_tests_result = {"status": "PASSED" if passed else "FAILED", "passed": passed_tests, "total": total_tests, "details": test_msg, "duration_sec": unit_dur, "tests": tests_list}
-    if not passed:
+    # Step 1: external snakecheck pre-flight
+    python_bin = find_python_interpreter()
+    print("[1/2] Running snakecheck pre-flight on variant...")
+    preflight_ok, preflight_msg = run_snakecheck_preflight(python_bin, PORT_VARIANT)
+    if not preflight_ok:
         if dash_client is not None:
-            dash_client.update_unit_tests(status="FAILED", passed=passed_tests, total=total_tests, details=test_msg, duration_sec=unit_dur, tests=tests_list)
-            dash_client.set_finished("TEST_FAILURE", f"Unit test suite failed: {test_msg}", "TEST_FAILURE")
-        print(f"\n[❌] UNIT TEST SUITE FAILED FOR STRATEGY VARIANT!")
-        print(f"     Details: {test_msg}\n")
+            dash_client.set_finished("TEST_FAILURE", f"snakecheck pre-flight failed: {preflight_msg}", "TEST_FAILURE")
+        print("\n[❌] SNAKECHECK PRE-FLIGHT FAILED FOR STRATEGY VARIANT!")
         sys.exit(1)
-    if dash_client is not None:
-        dash_client.update_unit_tests(status="PASSED", passed=passed_tests, total=total_tests, details=test_msg, duration_sec=unit_dur, tests=tests_list)
-    print("  [✓] Strategy variant passed all tactical unit tests.\n")
+    print("  [✓] Variant passed the snakecheck pre-flight.\n")
 
     print("[2/2] Executing External Pool Evaluation Suite...")
     t_suite_start = time.time()
@@ -3972,7 +3957,6 @@ def run_pool_benchmark(
         experiment_desc=desc,
         matrix_results=None,
         game_mode=modes,
-        unit_tests_data=unit_tests_result,
         pool_data=all_mode_stats,
     )
 
