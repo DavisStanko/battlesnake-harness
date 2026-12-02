@@ -116,8 +116,6 @@ python ab_dashboard.py --port 8888
   - Cards 2 (Depth Benchmark), 3 (Zoo Pool Gate), and 4 (Self-Play Matrix) are locked to an identical normalized fixed height (275px panel, 220px body with `overflow-y: hidden`). Each fits all 4 standardized mode rows with **zero scrollbars, zero clipped text, and zero dead whitespace**.
   - Card 1 (Unit Tests) matches the exact outer container dimensions with scrollable body (`overflow-y: auto`) for all tactical tests.
   - Stage inspection is directly addressable via query parameter or URL hash (`?stage=unit|depth|self|pool` or `#depth`, `#pool`, etc.).
-- **Headless Visual Verification**:
-  - Fast, headless visual inspection is supported using Docker Chromium (`zenika/alpine-chrome`) to verify layout integrity, card sizing, and chip rendering before committing UI/CSS changes.
 - **Run History (10-Column Ledger)**: One row per recorded run (Date, Experiment, Tests, Depth, Src, Constrictor, Royale, Duel, Standard, Verdict). Stacks self-play and pool results in each mode column when both are present, labeled once per row in the Src column.
 - **Persistent Timing History**: Completed mode durations are appended to `mode_timings.json`.
 - **Total Run ETA**: Blends the active mode's live pace (once $\ge 20$ games have finished) with historical medians for upcoming modes to provide an accurate total job completion estimate.
