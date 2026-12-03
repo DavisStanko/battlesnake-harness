@@ -107,6 +107,8 @@ The live dashboard (`ab_dashboard.py`) runs at `http://localhost:8888`:
 python ab_dashboard.py --port 8888
 ```
 
+![Battlesnake A/B Test Dashboard](assets/dashboard.png)
+
 - **3-Stage Pipeline Rail**: Live status tracking across Depth Benchmark → Zoo Pool Gate → Self-Play Matrix, gated by the snakecheck pre-flight.
 - **Standardized Chip Taxonomy**:
   - **Individual Rows & Overall Stage Rails**: Strictly `QUEUED` (neutral grey), `WORSE` (red), `BETTER` (green), and `EQUAL` (amber/yellow) across all individual test rows, mode rows, and stage rail cards.
