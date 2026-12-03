@@ -147,7 +147,7 @@ class TestAbCheckpointResume(unittest.TestCase):
             self.assertEqual(remaining_game_nums, [3, 5])
 
     @patch("ab_test.run_snakecheck_preflight", return_value=(True, "All passed"))
-    @patch("harness.depth_test.run_depth_test", return_value=(True, {"overall": {"passed": True}}))
+    @patch("battlesnake_harness.depth_test.run_depth_test", return_value=(True, {"overall": {"passed": True}}))
     @patch("ab_test.ensure_dashboard_running")
     @patch("ab_test.run_binary_smoke_test")
     @patch("ab_test._run_single_mode_simulation")

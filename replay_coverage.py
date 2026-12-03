@@ -2,15 +2,15 @@
 """
 replay_coverage.py — Opening Book Coverage Replay Tool
 
-Replays Constrictor ladder games (from harness/constrictor_games/*.json)
+Replays Constrictor ladder games (from battlesnake-harness/constrictor_games/*.json)
 turn-by-turn against the opening book, measuring the exact book hit rate
 at each turn depth.
 
 Demonstrates how the book covers opening positions.
 
 Usage:
-    python harness/replay_coverage.py
-    python harness/replay_coverage.py --book book/constrictor_opening_book.json
+    python battlesnake-harness/replay_coverage.py
+    python battlesnake-harness/replay_coverage.py --book book/constrictor_opening_book.json
 """
 
 from __future__ import annotations

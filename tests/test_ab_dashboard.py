@@ -953,7 +953,7 @@ class TestDashboardSkip(unittest.TestCase):
         node_bin = shutil.which("node")
         if not node_bin:
             self.skipTest("node binary not found on system")
-        from harness.ab_dashboard import DASHBOARD_HTML
+        from battlesnake_harness.ab_dashboard import DASHBOARD_HTML
         scripts = re.findall(r"<script>(.*?)</script>", DASHBOARD_HTML, re.DOTALL)
         self.assertGreater(len(scripts), 0, "DASHBOARD_HTML should contain at least one <script> tag")
         for idx, script in enumerate(scripts):
@@ -962,7 +962,7 @@ class TestDashboardSkip(unittest.TestCase):
 
     def test_update_dashboard_ignores_aborterror(self):
         """Verify updateDashboard ignores AbortError on browser reload to prevent flashing WORSE."""
-        from harness.ab_dashboard import DASHBOARD_HTML
+        from battlesnake_harness.ab_dashboard import DASHBOARD_HTML
         self.assertIn("err.name === 'AbortError'", DASHBOARD_HTML)
         self.assertIn("if (err && (err.name === 'AbortError' || err.message === 'The user aborted a request.'))", DASHBOARD_HTML)
 

@@ -6,7 +6,7 @@ Provides deterministic, reproducible benchmarking across standardized game posit
 1. Fixture Generation (--generate):
    Simulates seeded baseline-vs-baseline games across standard game modes
    (standard, constrictor, royale, duel) and captures full Battlesnake game states
-   at turns 25, 50, and 75 into harness/positions/.
+   at turns 25, 50, and 75 into battlesnake-harness/positions/.
 
 2. Test Mode (--baseline <strategy> --variant <strategy> --time-ms <ms> --repeats 5):
    Evaluates baseline and variant strategies on each fixture under identical time budgets
@@ -45,15 +45,15 @@ if str(REPO_ROOT) not in sys.path:
 
 from strategies.constants import TIME_BUDGET_SEC
 
-from harness.ab_test import (
+from battlesnake_harness.ab_test import (
     load_strategy_module,
     _setup_initial_board,
     _build_game_state,
     _run_timed_move,
 )
-from harness.simulator import simulate_turn
+from battlesnake_harness.simulator import simulate_turn
 
-from harness.ab_dashboard import ensure_dashboard_running
+from battlesnake_harness.ab_dashboard import ensure_dashboard_running
 
 DEFAULT_FIXTURES_DIR = Path(__file__).resolve().parent / "positions"
 DEFAULT_MODES = ["standard", "constrictor", "royale", "duel"]
