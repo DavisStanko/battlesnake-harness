@@ -2,6 +2,8 @@
 
 Statistically rigorous A/B testing harness and in-process simulation engine for Battlesnake AI strategies.
 
+![Battlesnake A/B Test Dashboard](assets/dashboard.png)
+
 ## Overview
 
 - **Pre-flight + 3-Stage Pipeline**: A single `ab_test.py` run executes the external snakecheck pre-flight, a fixed-position depth benchmark, the external zoo pool gate, and the self-play matrix, in order, with each gate gating the next.
@@ -106,8 +108,6 @@ The live dashboard (`ab_dashboard.py`) runs at `http://localhost:8888`:
 ```bash
 python ab_dashboard.py --port 8888
 ```
-
-![Battlesnake A/B Test Dashboard](assets/dashboard.png)
 
 - **3-Stage Pipeline Rail**: Live status tracking across Depth Benchmark → Zoo Pool Gate → Self-Play Matrix, gated by the snakecheck pre-flight.
 - **Standardized Chip Taxonomy**:
