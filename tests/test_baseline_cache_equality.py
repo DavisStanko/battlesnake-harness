@@ -26,7 +26,7 @@ class TestBaselineCacheEquality(unittest.TestCase):
 
     def setUp(self) -> None:
         self.fixtures = sorted(POSITIONS_DIR.glob("*.json"))
-        self.assertTrue(len(self.fixtures) > 0, "No fixture files found in harness/positions/")
+        self.assertTrue(len(self.fixtures) > 0, "No fixture files found in battlesnake-harness/positions/")
         self._orig_budget = getattr(strategy_baseline, "TIME_BUDGET_SEC", TIME_BUDGET_SEC)
         strategy_baseline.TIME_BUDGET_SEC = 0.03
 

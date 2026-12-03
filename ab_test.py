@@ -159,7 +159,7 @@ THRESHOLD_BUG_FIX = 50.0      # Win share threshold (%) required for bug fixes i
 THRESHOLD_4P_IMPROVEMENT = 25.5 # Win share threshold (%) required for general improvements in 4p
 THRESHOLD_4P_BUG_FIX = 25.0     # Win share threshold (%) required for bug fixes in 4p
 DEFAULT_POOL_GAMES = 50       # Default paired games per mode for external pool evaluation (Updated per user instruction: 50)
-DEFAULT_POOL_CONFIG_PATH = str(PROJECT_ROOT / "harness" / "pool_snakes.json")
+DEFAULT_POOL_CONFIG_PATH = str(PROJECT_ROOT / "battlesnake-harness" / "pool_snakes.json")
 MOVE_TIMEOUT_SEC = 0.500   # 500ms official Battlesnake turn time limit
 ACHIEVABLE_DIFFS_4P = [
     -3.0, -2.5, -2.0, -1.5, -1.0, -0.5, 0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0
@@ -1728,7 +1728,7 @@ def append_results_ledger(
     ledger_path: Optional[Path] = None,
 ) -> Path:
     """
-    Appends one row per experiment to harness/results_ledger.csv:
+    Appends one row per experiment to battlesnake-harness/results_ledger.csv:
     date, description, self-play delta if run, pool delta per mode, decision.
     """
     if ledger_path is None:
@@ -1967,7 +1967,7 @@ def print_matrix_summary(
         print(f"Total Root Elim Decision Changes: {total_elim_changes}")
     print(f"History File:           {history_path}")
     if depth_results:
-        from harness.depth_test import format_depth_markdown_table
+        from battlesnake_harness.depth_test import format_depth_markdown_table
         print()
         print("Depth Benchmark Scorecard (Stage 1 - Table for PR body):")
         print(format_depth_markdown_table(depth_results))
@@ -2788,7 +2788,7 @@ def run_ab_test_engine(
         depth_ok = depth_results.get("overall", {}).get("passed", True)
     else:
         print("[1/3] Executing Stage 1 Fixed-Position Depth Benchmark Suite...")
-        from harness.depth_test import run_depth_test, format_depth_markdown_table, DEFAULT_FIXTURES_DIR
+        from battlesnake_harness.depth_test import run_depth_test, format_depth_markdown_table, DEFAULT_FIXTURES_DIR
         depth_budget_sec = getattr(_strategy_baseline, "TIME_BUDGET_SEC", TIME_BUDGET_SEC)
         depth_time_ms = int(depth_budget_sec * 1000)
         print(f"      Testing {len(active_matrix) * 3} standard position fixtures ({depth_time_ms}ms, 5 interleaved repeats per side)...")
@@ -3802,7 +3802,7 @@ def run_pool_benchmark(
     """
     Evaluates candidate strategy vs pool and baseline strategy vs pool using the same seed stream.
     Reports win share per mode for both, the difference, and the paired z-score.
-    Appends experiment results to harness/results_ledger.csv.
+    Appends experiment results to battlesnake-harness/results_ledger.csv.
     """
     if not target:
         raise ValueError("Missing mandatory parameter: 'target'. Must specify --target (e.g. PARITY or IMPROVEMENT).")

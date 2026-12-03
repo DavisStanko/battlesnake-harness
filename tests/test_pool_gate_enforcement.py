@@ -36,14 +36,14 @@ class TestPoolGateEnforcement(unittest.TestCase):
         self.temp_dir_obj = tempfile.TemporaryDirectory()
         self.temp_dir = Path(self.temp_dir_obj.name)
         (self.temp_dir / "ab_results").mkdir(parents=True, exist_ok=True)
-        (self.temp_dir / "harness").mkdir(parents=True, exist_ok=True)
+        (self.temp_dir / "battlesnake-harness").mkdir(parents=True, exist_ok=True)
 
     def tearDown(self):
         self.temp_dir_obj.cleanup()
 
     @patch("ab_test.ensure_dashboard_running")
     @patch("ab_test.run_snakecheck_preflight", return_value=(True, "All passed"))
-    @patch("harness.depth_test.run_depth_test", return_value=(True, {"overall": {"passed": True}}))
+    @patch("battlesnake_harness.depth_test.run_depth_test", return_value=(True, {"overall": {"passed": True}}))
     @patch("ab_test.print_matrix_summary")
     @patch("ab_test.append_results_ledger")
     def test_parity_fails_loudly_if_pool_cannot_run(
@@ -74,7 +74,7 @@ class TestPoolGateEnforcement(unittest.TestCase):
 
     @patch("ab_test.ensure_dashboard_running")
     @patch("ab_test.run_snakecheck_preflight", return_value=(True, "All passed"))
-    @patch("harness.depth_test.run_depth_test", return_value=(True, {"overall": {"passed": True}}))
+    @patch("battlesnake_harness.depth_test.run_depth_test", return_value=(True, {"overall": {"passed": True}}))
     @patch("ab_test.print_matrix_summary")
     @patch("ab_test.append_results_ledger")
     @patch("ab_test.run_pool_stage")
@@ -117,7 +117,7 @@ class TestPoolGateEnforcement(unittest.TestCase):
 
     @patch("ab_test.ensure_dashboard_running")
     @patch("ab_test.run_snakecheck_preflight", return_value=(True, "All passed"))
-    @patch("harness.depth_test.run_depth_test", return_value=(True, {"overall": {"passed": True}}))
+    @patch("battlesnake_harness.depth_test.run_depth_test", return_value=(True, {"overall": {"passed": True}}))
     @patch("ab_test.print_matrix_summary")
     @patch("ab_test.append_results_ledger")
     @patch("ab_test.run_pool_stage")
@@ -184,7 +184,7 @@ class TestPoolGateEnforcement(unittest.TestCase):
 
     @patch("ab_test.ensure_dashboard_running")
     @patch("ab_test.run_snakecheck_preflight", return_value=(True, "All passed"))
-    @patch("harness.depth_test.run_depth_test", return_value=(True, {"overall": {"passed": True}}))
+    @patch("battlesnake_harness.depth_test.run_depth_test", return_value=(True, {"overall": {"passed": True}}))
     @patch("ab_test.print_matrix_summary")
     @patch("ab_test.append_results_ledger")
     @patch("ab_test.run_pool_stage")
@@ -266,7 +266,7 @@ class TestPoolGateEnforcement(unittest.TestCase):
 
     @patch("ab_test.ensure_dashboard_running")
     @patch("ab_test.run_snakecheck_preflight", return_value=(True, "All passed"))
-    @patch("harness.depth_test.run_depth_test", return_value=(True, {"overall": {"passed": True}}))
+    @patch("battlesnake_harness.depth_test.run_depth_test", return_value=(True, {"overall": {"passed": True}}))
     @patch("ab_test.print_matrix_summary")
     @patch("ab_test.append_results_ledger")
     @patch("ab_test.run_pool_stage")

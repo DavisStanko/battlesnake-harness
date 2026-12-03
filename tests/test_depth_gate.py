@@ -33,7 +33,7 @@ class TestDepthGate(unittest.TestCase):
     def test_ab_test_target_choices(self):
         """ab_test.py accepts valid target choices and rejects invalid values."""
         from io import StringIO
-        import harness.ab_test as ab_test
+        import battlesnake_harness.ab_test as ab_test
 
         # Valid targets: PARITY and IMPROVEMENT
         with patch.object(sys, "argv", ["ab_test.py", "--desc", "test", "--target", "PARITY"]):
@@ -155,7 +155,7 @@ class TestDepthGate(unittest.TestCase):
     @patch("ab_test.ensure_dashboard_running")
     @patch("ab_test.PROJECT_ROOT")
     @patch("ab_test._run_single_mode_simulation")
-    @patch("harness.depth_test.run_depth_test")
+    @patch("battlesnake_harness.depth_test.run_depth_test")
     @patch("ab_test.save_run_history")
     def test_ab_engine_halts_on_depth_failure(
         self, mock_save_history, mock_run_depth, mock_sim_mode, mock_root, mock_dash, mock_unit_tests
