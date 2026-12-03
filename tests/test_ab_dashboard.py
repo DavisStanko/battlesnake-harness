@@ -14,6 +14,8 @@ from ab_dashboard import (
     DashboardState,
     DashboardHandler,
     DashboardClient,
+    derive_status_pill,
+    derive_ui_state,
     start_dashboard_server,
 )
 from ab_test import _run_single_mode_simulation, THREADS
@@ -967,3 +969,53 @@ class TestDashboardSkip(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestDashboardStatusPill(unittest.TestCase):
+    def test_pending_recommendation_is_running_not_worse(self):
+        base = {
+            "experiment_desc": "test",
+            "total_planned_games": 800,
+            "runner_alive": True,
+            "status": "RUNNING",
+            "stop_type": "IN_PROGRESS",
+            "recommendation": "PENDING",
+            "target": "BUG FIX",
+        }
+        self.assertEqual(derive_ui_state(base), "RUNNING")
+        self.assertEqual(derive_status_pill(base)[:2], ("RUNNING", "running"))
+
+        # A transient state without a live runner must not turn PENDING into WORSE.
+        pending = dict(base, runner_alive=False)
+        self.assertNotEqual(derive_status_pill(pending)[0], "WORSE")
+
+        # A real completed verdict still maps to the correct chip.
+        done = dict(base, runner_alive=False, status="FINISHED",
+                    stop_type="MATRIX_COMPLETE", recommendation="PARITY")
+        self.assertEqual(derive_ui_state(done), "COMPLETE")
+        self.assertEqual(derive_status_pill(done)[:2], ("EQUAL", "equal"))
+
+
+class TestDashboardMatrixTelemetry(unittest.TestCase):
+    def test_update_matrix_tracks_running_mode_for_header_rate(self):
+        state = DashboardState()
+        state.handle_update({
+            "action": "init",
+            "target": "PARITY",
+            "run_type": "self",
+            "experiment_desc": "test",
+            "matrix_progress": [
+                {"mode": "constrictor", "name": "Constrictor 4P", "status": "PENDING", "games": 0, "max_games": 200},
+                {"mode": "duel", "name": "Duel 1v1", "status": "PENDING", "games": 0, "max_games": 200},
+            ],
+        })
+        state.handle_update({
+            "action": "update_matrix",
+            "matrix_progress": [
+                {"mode": "constrictor", "name": "Constrictor 4P", "status": "PARITY", "games": 200, "max_games": 200},
+                {"mode": "duel", "name": "Duel 1v1", "status": "RUNNING", "games": 25, "max_games": 200},
+            ],
+        })
+        data = state.to_dict()
+        self.assertEqual(data["game_mode"], "duel")
+        self.assertEqual(data["total_played"], 25)

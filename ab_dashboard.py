@@ -616,7 +616,10 @@ def derive_ui_state(data: Optional[Dict[str, Any]]) -> str:
     if stop_type in verdict_stop_types or status in ("FINISHED", "TEST_FAILURE"):
         return "COMPLETE"
 
-    if data.get("stop_reason") or data.get("recommendation"):
+    rec = str(data.get("recommendation") or "").strip().upper()
+    if data.get("stop_reason") or rec in {
+        "KEEP", "BETTER", "PARITY", "EQUAL", "REVERT", "REJECT", "WORSE"
+    }:
         return "COMPLETE"
 
     return "EMPTY"
@@ -641,6 +644,8 @@ def derive_status_pill(data: Optional[Dict[str, Any]], current_time: Optional[fl
     ui_state = derive_ui_state(data)
     if ui_state == "EMPTY":
         return ("", "idle", False)
+    if ui_state == "RUNNING":
+        return ("RUNNING", "running", True)
 
     # Normalize target
     raw_target = data.get("target")
@@ -665,7 +670,7 @@ def derive_status_pill(data: Optional[Dict[str, Any]], current_time: Optional[fl
         return ("WORSE", "worse", True)
 
     # (c) a recommendation exists -> BETTER, EQUAL, WORSE
-    if rec:
+    if rec in ("KEEP", "BETTER", "PARITY", "EQUAL", "REVERT", "REJECT", "WORSE"):
         if rec in ("KEEP", "BETTER"):
             return ("BETTER", "better", True)
         elif rec in ("PARITY", "EQUAL"):
@@ -1894,6 +1899,20 @@ class DashboardState:
                 self.skip_requested = False
             elif action == "update_matrix":
                 self.matrix_progress = payload.get("matrix_progress", self.matrix_progress)
+                running = [
+                    m for m in (self.matrix_progress or [])
+                    if str(m.get("status", "")).upper() == "RUNNING"
+                ]
+                if running:
+                    mode = str(running[0].get("mode") or self.game_mode).strip().lower()
+                    if mode != str(self.game_mode).strip().lower():
+                        self.game_mode = mode
+                        self.start_time = time.time()
+                    games = running[0].get("games")
+                    if games is None:
+                        games = running[0].get("total_played", 0)
+                    self.total_played = int(games or 0)
+                    self.last_game_time = time.time()
             elif action == "update_game":
                 if self.status in ("DISCONNECTED", "IDLE"):
                     self.status = "RUNNING"
@@ -4582,7 +4601,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     if (['MATRIX_COMPLETE', 'KEEP', 'PARITY', 'REVERT', 'FINISHED', 'TEST_FAILURE', 'MAXIMUM_REACHED', 'EARLY_STOP_HIGH', 'EARLY_STOP_LOW', 'USER_SKIPPED'].includes(stopType) || status === 'FINISHED' || status === 'TEST_FAILURE') {
       return 'COMPLETE';
     }
-    if (data.stop_reason || data.recommendation) {
+    const rec = String(data.recommendation || '').toUpperCase();
+    if (data.stop_reason || ['KEEP', 'BETTER', 'PARITY', 'EQUAL', 'REVERT', 'REJECT', 'WORSE'].includes(rec)) {
       return 'COMPLETE';
     }
     return 'EMPTY';
@@ -6532,7 +6552,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
             chipClass = 'worse';
           }
           // (c) a recommendation exists -> BETTER, EQUAL, WORSE
-          else if (rec) {
+          else if (['KEEP', 'BETTER', 'PARITY', 'EQUAL', 'REVERT', 'REJECT', 'WORSE'].includes(rec)) {
             if (['KEEP', 'BETTER'].includes(rec)) {
               chipText = 'BETTER';
               chipClass = 'better';
@@ -6615,15 +6635,6 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         return;
       }
       console.error('Dashboard update error:', err);
-      if (lastSeenDesc && lastSeenDesc.trim() !== '') {
-        const statusBadge = document.getElementById('statusBadge');
-        const statusText = document.getElementById('statusText');
-        if (statusBadge && statusText) {
-          statusBadge.style.display = 'inline-flex';
-          statusBadge.className = 'badge badge-status-worse';
-          setText(statusText, 'WORSE');
-        }
-      }
     } finally {
       isUpdating = false;
     }
