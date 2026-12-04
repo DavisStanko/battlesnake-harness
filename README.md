@@ -115,4 +115,4 @@ See `example_snakes/baseline.py` and `example_snakes/variant.py` for reference i
 
 ## License
 
-GNU General Public License v3. See [LICENSE](LICENSE) for details.
+GNU General Public License v3. See [LICENSE](LICENSE.md) for details.
