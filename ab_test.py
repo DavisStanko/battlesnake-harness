@@ -815,8 +815,6 @@ def _build_game_state(
             "length": current_snake["length"],
         },
     }
-    if turn_cache is not None:
-        state["_turn_cache"] = turn_cache
     return state
 
 
