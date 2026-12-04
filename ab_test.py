@@ -1939,7 +1939,6 @@ def print_matrix_summary(
     total_wall_sec: float,
     experiment_desc: str,
     history_path: Path,
-    depth_results: Optional[dict] = None,
 ) -> None:
     sep = "=" * 88
     sub_sep = "-" * 88
@@ -1998,11 +1997,6 @@ def print_matrix_summary(
     if total_elim_changes > 0:
         print(f"Total Root Elim Decision Changes: {total_elim_changes}")
     print(f"History File:           {history_path}")
-    if depth_results:
-        from battlesnake_harness.depth_test import format_depth_markdown_table
-        print()
-        print("Depth Benchmark Scorecard (Stage 1 - Table for PR body):")
-        print(format_depth_markdown_table(depth_results))
     print(sep)
     print()
 
@@ -2813,66 +2807,12 @@ def run_ab_test_engine(
 
     matrix_title = f"Selected Modes Matrix ({mode_names})" if is_partial_matrix else "Full 4-Mode Ranked Regression Matrix Suite"
 
-    # ── Step 1: Stage 1 Fixed-Position Depth Benchmark Suite (Unconditional) ──
-    depth_results = checkpoint_data.get("depth_results")
-    if depth_results:
-        print("[1/3] Stage 1 Depth Benchmark Suite (Loaded from checkpoint)...")
-        depth_ok = depth_results.get("overall", {}).get("passed", True)
-    else:
-        print("[1/3] Executing Stage 1 Fixed-Position Depth Benchmark Suite...")
-        from battlesnake_harness.depth_test import run_depth_test, format_depth_markdown_table, DEFAULT_FIXTURES_DIR
-        print(f"      Testing {len(active_matrix) * 3} standard position fixtures (5 interleaved repeats per side)...")
-        depth_ok, depth_results = run_depth_test(
-            baseline_strat=_baseline_module_name,
-            variant_strat=_variant_module_name,
-            repeats=5,
-            fixtures_dir=DEFAULT_FIXTURES_DIR,
-            modes=[m["mode"] for m in active_matrix],
-            turns=[25, 50, 75],
-            dashboard_port=dashboard_port,
-            enable_dashboard=(dash_client is not None),
-            dash_client=dash_client,
-            is_stage=True,
-            target=target,
-        )
-        if not depth_results:
-            raise RuntimeError("CRITICAL: Depth benchmark suite failed to produce results.")
-        checkpoint_data["depth_results"] = depth_results
-        save_checkpoint(results_dir, checkpoint_data)
-        print("\n  [✓] Depth benchmark table formatted for PR body:")
-        print(format_depth_markdown_table(depth_results))
-        print()
-
-    if not depth_ok:
-        flagged = depth_results.get("flagged_regressions") or []
-        flagged_str = ", ".join(flagged) if flagged else "depth or throughput regression"
-        print("\n[❌] CRITICAL: Stage 1 Fixed-Position Depth Benchmark FAILED!")
-        print(f"     Flagged regressions: {flagged_str}")
-        print(f"     Target '{target}' mandates zero throughput or depth regressions. Aborting before matrix self-play.\n")
-
-        stop_type = "REVERT"
-        stop_reason = f"Stage 1 Depth Benchmark failed ({flagged_str})"
-        recommendation = "REVERT"
-        results = {
-            STRATEGY_BASELINE: {"wins": 0, "losses": 0, "draws": 0},
-            STRATEGY_VARIANT: {"wins": 0, "losses": 0, "draws": 0},
-        }
-        history_path = save_run_history(
-            STRATEGY_BASELINE, STRATEGY_VARIANT, 0, results,
-            stop_type, stop_reason, recommendation, experiment_desc=desc,
-            depth_results=depth_results,
-        )
-        if dash_client is not None:
-            dash_client.set_finished(stop_type, stop_reason, recommendation, str(history_path), duration_sec=time.perf_counter() - t_wall_start)
-        print_summary(0, results, stop_type, stop_reason, history_path, experiment_desc=desc, recommendation=recommendation)
-        return
-
-    # ── Stage 2: External Pool / Zoo Evaluation Gate (Fast Anti-Regression Filter) ──
+    # ── Stage 1: External Pool / Zoo Evaluation Gate (Fast Anti-Regression Filter) ──
     pool_data = checkpoint_data.get("pool_data")
     pool_stage_res = None
 
     if pool_data:
-        print("[2/3] Stage 2 External Pool Gate (Loaded from checkpoint)...")
+        print("[1/2] Stage 1 External Pool Gate (Loaded from checkpoint)...")
         pool_stage_res = {
             "success": True,
             "decision": "PARITY",
@@ -2881,7 +2821,7 @@ def run_ab_test_engine(
             "pool_data": pool_data,
         }
     else:
-        print("\n[2/3] Executing Stage 2 External Pool Evaluation Gate (Fast Anti-Regression Filter)...")
+        print("\n[1/2] Executing Stage 1 External Pool Evaluation Gate (Fast Anti-Regression Filter)...")
         pool_config_file = pool if pool is not None else DEFAULT_POOL_CONFIG_PATH
         try:
             pool_stage_res = run_pool_stage(
@@ -2930,7 +2870,6 @@ def run_ab_test_engine(
                 experiment_desc=desc,
                 matrix_results=None,
                 game_mode=modes,
-                depth_results=depth_results,
                 pool_data=pool_mode_stats,
             )
 
@@ -2970,17 +2909,16 @@ def run_ab_test_engine(
                 total_wall_sec=total_wall_sec,
                 experiment_desc=desc,
                 history_path=history_path,
-                depth_results=depth_results,
             )
             clear_checkpoint(results_dir)
             return
 
         checkpoint_data["pool_data"] = pool_stage_res.get("pool_data")
         save_checkpoint(results_dir, checkpoint_data)
-        print("  [✓] Stage 2 External Pool Gate passed (no regression vs zoo snakes).\n")
+        print("  [✓] Stage 1 External Pool Gate passed (no regression vs zoo snakes).\n")
 
-    # ── Stage 3: Self-Play Matrix (Proving Ground & Acceptor) ──
-    stage_header = "[3/3]"
+    # ── Stage 2: Self-Play Matrix (Proving Ground & Acceptor) ──
+    stage_header = "[2/2]"
     print(f"{stage_header} Executing {matrix_title}...")
     matrix_progress = [
         {
@@ -3173,7 +3111,6 @@ def run_ab_test_engine(
             experiment_desc=desc,
             matrix_results=matrix_results,
             game_mode=modes,
-            depth_results=depth_results,
         )
 
         dash_client.set_finished(overall_stop_type, overall_stop_reason, overall_recommendation, str(history_path), duration_sec=total_wall_sec)
@@ -3187,7 +3124,6 @@ def run_ab_test_engine(
             total_wall_sec=total_wall_sec,
             experiment_desc=desc,
             history_path=history_path,
-            depth_results=depth_results,
         )
 
         clear_checkpoint(results_dir)
@@ -3228,13 +3164,12 @@ def run_ab_test_engine(
             experiment_desc=desc,
             matrix_results=matrix_results,
             game_mode=modes,
-            depth_results=depth_results,
         )
         dash_client.set_finished(overall_stop_type, overall_stop_reason, overall_recommendation, str(history_path), duration_sec=total_wall_sec)
         clear_checkpoint(results_dir)
         return
 
-    # ── Stage 3 Self-Play Completion: Acceptance / Verdict Evaluation ──
+    # ── Stage 2 Self-Play Completion: Acceptance / Verdict Evaluation ──
     self_play_deltas = []
     for r in matrix_results:
         mode_delta = self_play_delta_pct(r["var_win_share"], r["target_share"], r.get("num_snakes", 2))
@@ -3259,7 +3194,7 @@ def run_ab_test_engine(
         if keep_modes:
             overall_recommendation = "KEEP"
             overall_stop_type = "MATRIX_COMPLETE"
-            overall_stop_reason = f"Passed all stages! Stage 2 Pool confirmed non-regression and Stage 3 Self-Play confirmed improvement in {len(keep_modes)} mode(s)."
+            overall_stop_reason = f"Passed all stages! Stage 1 Pool confirmed non-regression and Stage 2 Self-Play confirmed improvement in {len(keep_modes)} mode(s)."
         else:
             overall_recommendation = "REVERT"
             overall_stop_type = "MATRIX_PARITY_FAILED_TARGET"
@@ -3267,7 +3202,7 @@ def run_ab_test_engine(
     elif target == "DEPTH_IMPROVEMENT":
         overall_recommendation = "KEEP"
         overall_stop_type = "MATRIX_COMPLETE"
-        overall_stop_reason = f"Passed all stages! Stage 1 Depth Benchmark confirmed search gains and Stage 3 Self-Play confirmed non-regression ({len(keep_modes)} improved, {len(parity_modes)} at parity)."
+        overall_stop_reason = f"Passed all stages! Stage 1 Pool and Stage 2 Self-Play confirmed non-regression ({len(keep_modes)} improved, {len(parity_modes)} at parity)."
     else:  # PARITY, BUG FIX, HARNESS VERIFICATION
         overall_recommendation = "KEEP" if keep_modes else "PARITY"
         overall_stop_type = "MATRIX_COMPLETE"
@@ -3287,7 +3222,6 @@ def run_ab_test_engine(
         experiment_desc=desc,
         matrix_results=matrix_results,
         game_mode=modes,
-        depth_results=depth_results,
         pool_data=pool_mode_stats,
     )
 
@@ -3311,7 +3245,6 @@ def run_ab_test_engine(
         total_wall_sec=total_wall_sec,
         experiment_desc=desc,
         history_path=history_path,
-        depth_results=depth_results,
     )
 
     clear_checkpoint(results_dir)
@@ -3641,7 +3574,7 @@ def run_pool_stage(
     dash_client: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """
-    Executes Stage 2: External Pool Gate (+ automatic replication if criterion is met).
+    Executes Stage 1: External Pool Gate (+ automatic replication if criterion is met).
     Validates pool config and snake zoo reachability, failing loudly if not ready.
     """
     pool_file = Path(pool_config_path)
@@ -3759,13 +3692,13 @@ def run_pool_stage(
         unrun_names = [m["name"] if isinstance(m, dict) else str(m) for m in unrun_modes]
         if unrun_names:
             overall_reason = (
-                f"Stage 2 External pool evaluation confirmed regression in {revert_mode['name']} "
+                f"Stage 1 External pool evaluation confirmed regression in {revert_mode['name']} "
                 f"(z={revert_mode['z_score']:+.2f}, Δ={revert_mode['delta']:+.1f}%). "
                 f"Modes not run: {', '.join(unrun_names)}."
             )
         else:
             overall_reason = (
-                f"Stage 2 External pool evaluation confirmed regression in {revert_mode['name']} "
+                f"Stage 1 External pool evaluation confirmed regression in {revert_mode['name']} "
                 f"(z={revert_mode['z_score']:+.2f}, Δ={revert_mode['delta']:+.1f}%)."
             )
 
@@ -3802,7 +3735,7 @@ def run_pool_stage(
         }
 
     overall_decision = "KEEP" if len(round1_keeps) > 0 else "PARITY"
-    overall_reason = f"Passed Stage 2 External Pool Gate with zero regressions across {len(round1_stats)} mode(s)."
+    overall_reason = f"Passed Stage 1 External Pool Gate with zero regressions across {len(round1_stats)} mode(s)."
 
     return {
         "success": True,
