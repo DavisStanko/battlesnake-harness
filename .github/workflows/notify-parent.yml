@@ -1,0 +1,21 @@
+name: Notify parent of submodule update
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Dispatch to battlesnake
+        env:
+          GH_TOKEN: ${{ secrets.PARENT_REPOS_PAT }}
+        run: |
+          gh api "repos/DavisStanko/battlesnake/dispatches" \
+            -f event_type=submodule-updated \
+            -f "client_payload[submodule]=battlesnake-harness" \
+            -f "client_payload[sha]=${{ github.sha }}"
