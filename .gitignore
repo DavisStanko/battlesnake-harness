@@ -21,7 +21,6 @@ ab_results/
 .vscode/
 .idea/
 
-# Local replay fixtures and book snapshots
-constrictor_games/
+# Book snapshots
 constrictor_opening_book*.json
 triage_fixtures/
