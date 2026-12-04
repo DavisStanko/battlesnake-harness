@@ -57,12 +57,12 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 import importlib
+import inspect
 import importlib.util
 
 from ab_dashboard import DashboardClient, ensure_dashboard_running
 from simulator import simulate_turn
 import zoo_adapter
-from strategies.constants import TIME_BUDGET_SEC
 
 if (HARNESS_DIR.parent / "strategies").exists():
     DEFAULT_BASELINE_MODULE: str = "strategies.strategy_baseline"
@@ -591,6 +591,24 @@ _CONN_ERR_RE = re.compile(r"(connection refused|Error getting snake metadata|dia
 
 # ── In-Process Simulation Engine ─────────────────────────────────────────────
 
+def _move_kwargs(move_fn: Any, turn_cache: Dict[str, Any]) -> Dict[str, Any]:
+    """Passes the shared turn cache only to strategies whose choose_move accepts it.
+
+    The documented strategy interface is choose_move(game_state, wrap, constrictor).
+    The cache is a harness-side optimization for strategies built to use it; a
+    black-box strategy must never be handed harness internals it did not ask for.
+    """
+    try:
+        params = inspect.signature(move_fn).parameters
+    except (TypeError, ValueError):
+        return {}
+    if "turn_cache" in params or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+    ):
+        return {"turn_cache": turn_cache}
+    return {}
+
+
 def _run_timed_move(
     move_fn: Any,
     game_state: Dict[str, Any],
@@ -894,6 +912,7 @@ def simulate_single_game(
         turn_offset = turn % len(snakes)
         ordered_snakes = snakes[turn_offset:] + snakes[:turn_offset]
 
+        timed_out_ids: set = set()
         turn_cache: Dict[str, Any] = {}
         for sn in ordered_snakes:
             s_id = sn["id"]
@@ -916,8 +935,12 @@ def simulate_single_game(
             )
 
             chosen_move, elapsed = _run_timed_move(
-                move_fn, game_state, wrap=wrap, constrictor=constrictor, turn_cache=turn_cache
+                move_fn, game_state, wrap=wrap, constrictor=constrictor, **_move_kwargs(move_fn, turn_cache)
             )
+            if elapsed > MOVE_TIMEOUT_SEC:
+                # Over the arena move limit: the reply is denied and the snake is eliminated.
+                timed_out_ids.add(s_id)
+                continue
             moves[s_id] = chosen_move if (chosen_move in ("up", "down", "left", "right")) else "up"
             d = getattr(strat_module, "LAST_SEARCH_DEPTH", 0)
             if d > 0:
@@ -925,6 +948,16 @@ def simulate_single_game(
                     var_depths.append(d)
                 else:
                     base_depths.append(d)
+
+        if timed_out_ids:
+            snakes = [s for s in snakes if s["id"] not in timed_out_ids]
+            if not snakes:
+                turn += 1
+                for s_id in last_alive_snakes:
+                    elimination_turns[s_id] = turn
+                winner = "DRAW"
+                tied_snakes = list(last_alive_snakes)
+                break
 
         board, snakes = simulate_turn(board, snakes, moves, wrap=wrap, constrictor=constrictor, hazard_damage=14)
         turn += 1
@@ -1211,6 +1244,7 @@ def simulate_single_pool_game(
         zoo_snakes = [sn for sn in ordered_snakes if sn["id"] != eval_id]
         zoo_moves: Dict[str, str] = {}
         eval_move = None
+        eval_timed_out = False
 
         if zoo_snakes:
             with concurrent.futures.ThreadPoolExecutor(max_workers=len(zoo_snakes)) as executor:
@@ -1246,10 +1280,13 @@ def simulate_single_pool_game(
                         mode=mode,
                         hazards=board.get("hazards", []),
                     )
-                    eval_move, _ = _run_timed_move(
+                    eval_move, eval_elapsed = _run_timed_move(
                         eval_strategy.choose_move, eval_game_state, wrap=wrap, constrictor=constrictor
                     )
-                    eval_depths.append(getattr(eval_strategy, "LAST_SEARCH_DEPTH", 0))
+                    if eval_elapsed > MOVE_TIMEOUT_SEC:
+                        eval_timed_out = True
+                    else:
+                        eval_depths.append(getattr(eval_strategy, "LAST_SEARCH_DEPTH", 0))
 
                 for fut in concurrent.futures.as_completed(future_to_snake):
                     sn_id = future_to_snake[fut]
@@ -1268,10 +1305,13 @@ def simulate_single_pool_game(
                     mode=mode,
                     hazards=board.get("hazards", []),
                 )
-                eval_move, _ = _run_timed_move(
+                eval_move, eval_elapsed = _run_timed_move(
                     eval_strategy.choose_move, eval_game_state, wrap=wrap, constrictor=constrictor
                 )
-                eval_depths.append(getattr(eval_strategy, "LAST_SEARCH_DEPTH", 0))
+                if eval_elapsed > MOVE_TIMEOUT_SEC:
+                    eval_timed_out = True
+                else:
+                    eval_depths.append(getattr(eval_strategy, "LAST_SEARCH_DEPTH", 0))
 
         for sn in ordered_snakes:
             s_id = sn["id"]
@@ -1280,6 +1320,15 @@ def simulate_single_pool_game(
             else:
                 chosen_move = zoo_moves[s_id]
             moves[s_id] = chosen_move if (chosen_move in ("up", "down", "left", "right")) else "up"
+
+        if eval_timed_out:
+            # Over the arena move limit: the reply is denied and the snake is eliminated.
+            moves.pop(eval_id, None)
+            snakes = [s for s in snakes if s["id"] != eval_id]
+            if not snakes:
+                winner = "DRAW"
+                tied_snakes = list(last_alive_snakes)
+                break
 
         board, snakes = simulate_turn(board, snakes, moves, wrap=wrap, constrictor=constrictor, hazard_damage=14)
         turn += 1
@@ -2792,13 +2841,10 @@ def run_ab_test_engine(
     else:
         print("[1/3] Executing Stage 1 Fixed-Position Depth Benchmark Suite...")
         from battlesnake_harness.depth_test import run_depth_test, format_depth_markdown_table, DEFAULT_FIXTURES_DIR
-        depth_budget_sec = getattr(_strategy_baseline, "TIME_BUDGET_SEC", TIME_BUDGET_SEC)
-        depth_time_ms = int(depth_budget_sec * 1000)
-        print(f"      Testing {len(active_matrix) * 3} standard position fixtures ({depth_time_ms}ms, 5 interleaved repeats per side)...")
+        print(f"      Testing {len(active_matrix) * 3} standard position fixtures (5 interleaved repeats per side)...")
         depth_ok, depth_results = run_depth_test(
             baseline_strat=_baseline_module_name,
             variant_strat=_variant_module_name,
-            time_ms=depth_time_ms,
             repeats=5,
             fixtures_dir=DEFAULT_FIXTURES_DIR,
             modes=[m["mode"] for m in active_matrix],
