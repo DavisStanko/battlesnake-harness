@@ -135,7 +135,7 @@ class TestAbCheckpointResume(unittest.TestCase):
                 threads=1,
                 dash_client=mock_dash,
                 desc="Test Intra-Mode Resume",
-                is_bug_fix=False,
+                is_parity=False,
                 keep_threshold=25.5,
                 target="IMPROVEMENT",
                 results_dir=self.temp_dir,

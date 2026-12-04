@@ -226,7 +226,7 @@ class TestABKeepGate(unittest.TestCase):
                 check_interval=10,
                 dash_client=dash_mock,
                 desc="Loud Fail Test",
-                is_bug_fix=False,
+                is_parity=False,
                 keep_threshold=51.5,
                 target="IMPROVEMENT",
                 threads=1,

@@ -10,7 +10,7 @@ Statistically rigorous A/B testing harness and in-process simulation engine for 
 - **Headless In-Process Simulation**: High-speed parallel game evaluation via multiprocessing without HTTP overhead.
 - **Official Rules Support**: Standard, Constrictor, Royale, and Wrapped game modes.
 - **Statistical Rigor**: Sequential testing with dynamic continuous early-stop cutoffs ($z = \pm 2.80$) and one-sided $95\%$ significance gates ($z \ge 1.645$) at the game cap.
-- **Target-Driven Acceptance**: Every run declares a target (IMPROVEMENT, PARITY, BUG FIX, or HARNESS VERIFICATION) that determines which gates apply and what counts as acceptance. Self-play alone never accepts a change.
+- **Target-Driven Acceptance**: Every run declares a target (IMPROVEMENT or PARITY) that determines which gates apply and what counts as acceptance. Self-play alone never accepts a change.
 - **External Snake Pool Gate**: Common-random-number paired evaluations against external community snake pools (e.g. community snakes via `snake-zoo`).
 - **Live Web Dashboard & Multi-Mode ETA**: Real-time browser dashboard with persistent per-mode timing history and blended total-run ETA estimation.
 - **Results Ledger & Run History**: Persistent CSV ledger of every experiment, plus the JSON run history that powers the dashboard.
@@ -47,9 +47,7 @@ python ab_test.py --desc "Starter variant improvement test" --target IMPROVEMENT
 | Target | Acceptance requires |
 | :--- | :--- |
 | **IMPROVEMENT** | Matrix non-regression with `KEEP` in >= 1 mode, plus pool $\Delta > 0$ with $z \ge 1.645$ and fresh-seed replication of the pool result. |
-| **PARITY** | Stage 1 pool $z > -1.645$ + fresh-seed replication, and Stage 2 matrix KEEP or PARITY. |
-| **BUG FIX** | Pool exemption (Rule 3) for a proven blunder fix: pool and self-play non-regression ($z > -1.645$) without fresh-seed pool replication. |
-| **HARNESS VERIFICATION** | Verifies harness behaviour itself; no strategy acceptance. |
+| **PARITY** | Stage 1 pool $z > -1.645$ + fresh-seed replication, and Stage 2 matrix KEEP or PARITY. Rule 3 exemption: a proven blunder fix with a reproducing scenario is accepted on pool and self-play non-regression ($z > -1.645$) without fresh-seed pool replication. |
 
 Every experiment is recorded in `results_ledger.csv`, whatever the outcome.
 

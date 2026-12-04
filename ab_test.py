@@ -156,9 +156,9 @@ EARLY_STOP_LOW = 40.0      # Base nominal lower cutoff in 1v1
 EARLY_STOP_HIGH_4P = 35.0  # Base nominal upper cutoff in 4-player
 EARLY_STOP_LOW_4P = 18.0   # Base nominal lower cutoff in 4-player
 THRESHOLD_IMPROVEMENT = 51.5  # Win share threshold (%) required for general improvements in 1v1
-THRESHOLD_BUG_FIX = 50.0      # Win share threshold (%) required for bug fixes in 1v1
+THRESHOLD_PARITY = 50.0      # Win share threshold (%) required for parity runs in 1v1
 THRESHOLD_4P_IMPROVEMENT = 25.5 # Win share threshold (%) required for general improvements in 4p
-THRESHOLD_4P_BUG_FIX = 25.0     # Win share threshold (%) required for bug fixes in 4p
+THRESHOLD_4P_PARITY = 25.0     # Win share threshold (%) required for parity runs in 4p
 DEFAULT_POOL_GAMES = 50       # Default paired games per mode for external pool evaluation (Updated per user instruction: 50)
 DEFAULT_POOL_CONFIG_PATH = str(PROJECT_ROOT / "battlesnake-harness" / "pool_snakes.json")
 MOVE_TIMEOUT_SEC = 0.500   # 500ms official Battlesnake turn time limit
@@ -364,12 +364,10 @@ def check_verdict_seal(
         return False, None, None, (0.0, 0.0)
 
     norm_target = target.upper()
-    if norm_target in ("IMPROVEMENT", "EVAL_IMPROVEMENT"):
-        norm_target = "IMPROVEMENT"
 
     if num_snakes == 2:
         if keep_threshold is None:
-            keep_threshold = THRESHOLD_BUG_FIX if norm_target != "IMPROVEMENT" else THRESHOLD_IMPROVEMENT
+            keep_threshold = THRESHOLD_PARITY if norm_target != "IMPROVEMENT" else THRESHOLD_IMPROVEMENT
         z_min, z_max, ws_min, ws_max = compute_duel_verdict_bounds(wins, draws, total_played, target_games)
         is_keep = (z_min >= Z_CRIT_KEEP and ws_min >= keep_threshold)
         is_revert = (z_max <= -Z_CRIT_REGRESSION)
@@ -1982,7 +1980,7 @@ def _run_single_mode_simulation(
     check_interval: int,
     dash_client: DashboardClient,
     desc: str,
-    is_bug_fix: bool,
+    is_parity: bool,
     keep_threshold: float,
     target: str,
     threads: int = THREADS,
@@ -2561,8 +2559,8 @@ def parse_args() -> argparse.Namespace:
         "--target",
         type=str,
         required=True,
-        choices=["EVAL_IMPROVEMENT", "DEPTH_IMPROVEMENT", "PARITY", "IMPROVEMENT", "BUG FIX", "HARNESS VERIFICATION"],
-        help="Mandatory target outcome classification (EVAL_IMPROVEMENT, DEPTH_IMPROVEMENT, PARITY)",
+        choices=["PARITY", "IMPROVEMENT"],
+        help="Mandatory target outcome classification (PARITY, IMPROVEMENT)",
     )
     return parser.parse_args()
 
@@ -2588,10 +2586,8 @@ def run_ab_test_engine(
     target: Optional[str] = None,
 ) -> None:
     if not target:
-        raise ValueError("Missing mandatory parameter: 'target'. Must specify --target (EVAL_IMPROVEMENT, DEPTH_IMPROVEMENT, PARITY).")
+        raise ValueError("Missing mandatory parameter: 'target'. Must specify --target (PARITY, IMPROVEMENT).")
     target = target.strip().upper()
-    if target == "IMPROVEMENT":
-        target = "EVAL_IMPROVEMENT"
 
     # Clean any [TARGET: ...] tag from desc so it never appears in the title
     desc = re.sub(r"\s*\[TARGET:\s*[^\]]+\]", "", desc, flags=re.I).strip()
@@ -2618,7 +2614,7 @@ def run_ab_test_engine(
     cli_path = find_battlesnake_cli()
     python_bin = find_python_interpreter()
 
-    is_bug_fix = any(k in desc.lower() for k in ("fix", "bug", "blunder", "issue", "patch", "repair"))
+    is_parity = target == "PARITY"
 
     active_matrix = parse_selected_modes(modes)
     is_partial_matrix = len(active_matrix) < len(MODES_MATRIX)
@@ -2634,7 +2630,7 @@ def run_ab_test_engine(
     if is_partial_matrix:
         print(f"  [⚠️ WARNING]      Running ISOLATED mode test for {len(active_matrix)} mode(s): {mode_names}")
         print(f"                    Danger: Changes may introduce undetected regressions in omitted modes!")
-    print(f"  Target Policy:    {'Bug Fix (>= 50% in 1v1, >= 25% in 4p)' if is_bug_fix else 'General Improvement (>= 51.5% in 1v1, >= 25.5% in 4p)'}")
+    print(f"  Target Policy:    {'Parity (>= 50% in 1v1, >= 25% in 4p)' if is_parity else 'Improvement (>= 51.5% in 1v1, >= 25.5% in 4p)'}")
     print(f"  Sample Budget:    {max_games} max games/mode (Min: {min_games}, Checkpoint: Every {check_interval})")
     print(f"  Workers:          {threads} parallel worker processes (In-Process Simulator)")
     print(f"  Dashboard:        http://localhost:{dashboard_port} (Browser Live View)")
@@ -2900,9 +2896,9 @@ def run_ab_test_engine(
             high_stop = m_spec["high_stop"]
             low_stop = m_spec["low_stop"]
             m_keep_thresh = (
-                (THRESHOLD_BUG_FIX if is_bug_fix else THRESHOLD_IMPROVEMENT)
+                (THRESHOLD_PARITY if is_parity else THRESHOLD_IMPROVEMENT)
                 if num_snakes == 2
-                else (THRESHOLD_4P_BUG_FIX if is_bug_fix else THRESHOLD_4P_IMPROVEMENT)
+                else (THRESHOLD_4P_PARITY if is_parity else THRESHOLD_4P_IMPROVEMENT)
             )
 
             completed_entry = next(
@@ -2943,7 +2939,7 @@ def run_ab_test_engine(
                     threads=threads,
                     dash_client=dash_client,
                     desc=desc,
-                    is_bug_fix=is_bug_fix,
+                    is_parity=is_parity,
                     keep_threshold=m_keep_thresh,
                     target=target,
                     matrix_progress=matrix_progress,
@@ -3135,7 +3131,7 @@ def run_ab_test_engine(
         d += ")"
         pool_deltas.append(d)
 
-    if target in ("EVAL_IMPROVEMENT", "IMPROVEMENT"):
+    if target == "IMPROVEMENT":
         if keep_modes:
             overall_recommendation = "KEEP"
             overall_stop_type = "MATRIX_COMPLETE"
@@ -3144,11 +3140,7 @@ def run_ab_test_engine(
             overall_recommendation = "REVERT"
             overall_stop_type = "MATRIX_PARITY_FAILED_TARGET"
             overall_stop_reason = f"Targeted {target} but variant achieved only parity across all modes in self-play (0 improved, {len(parity_modes)} at parity)."
-    elif target == "DEPTH_IMPROVEMENT":
-        overall_recommendation = "KEEP"
-        overall_stop_type = "MATRIX_COMPLETE"
-        overall_stop_reason = f"Passed all stages! Stage 1 Pool and Stage 2 Self-Play confirmed non-regression ({len(keep_modes)} improved, {len(parity_modes)} at parity)."
-    else:  # PARITY, BUG FIX, HARNESS VERIFICATION
+    else:  # PARITY
         overall_recommendation = "KEEP" if keep_modes else "PARITY"
         overall_stop_type = "MATRIX_COMPLETE"
         overall_stop_reason = f"Passed all stages! Non-regression confirmed across all {len(matrix_results)} tested modes in self-play."
