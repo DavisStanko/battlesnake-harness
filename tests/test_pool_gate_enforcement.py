@@ -43,11 +43,10 @@ class TestPoolGateEnforcement(unittest.TestCase):
 
     @patch("ab_test.ensure_dashboard_running")
     @patch("ab_test.run_snakecheck_preflight", return_value=(True, "All passed"))
-    @patch("battlesnake_harness.depth_test.run_depth_test", return_value=(True, {"overall": {"passed": True}}))
     @patch("ab_test.print_matrix_summary")
     @patch("ab_test.append_results_ledger")
     def test_parity_fails_loudly_if_pool_cannot_run(
-        self, mock_ledger, mock_summary, mock_depth, mock_unit, mock_dash_fn
+        self, mock_ledger, mock_summary, mock_unit, mock_dash_fn
     ):
         """A PARITY target must fail loudly in Stage 3 if pool config is missing, writing no completed history."""
         mock_dash = MagicMock()
@@ -74,13 +73,12 @@ class TestPoolGateEnforcement(unittest.TestCase):
 
     @patch("ab_test.ensure_dashboard_running")
     @patch("ab_test.run_snakecheck_preflight", return_value=(True, "All passed"))
-    @patch("battlesnake_harness.depth_test.run_depth_test", return_value=(True, {"overall": {"passed": True}}))
     @patch("ab_test.print_matrix_summary")
     @patch("ab_test.append_results_ledger")
     @patch("ab_test.run_pool_stage")
     @patch("ab_test._run_single_mode_simulation")
     def test_pool_revert_rejects_without_self_play(
-        self, mock_sim, mock_pool_stage, mock_ledger, mock_summary, mock_depth, mock_unit, mock_dash_fn
+        self, mock_sim, mock_pool_stage, mock_ledger, mock_summary, mock_unit, mock_dash_fn
     ):
         """A Stage 3 pool REVERT rejects immediately without running self-play."""
         mock_dash = MagicMock()
@@ -117,12 +115,11 @@ class TestPoolGateEnforcement(unittest.TestCase):
 
     @patch("ab_test.ensure_dashboard_running")
     @patch("ab_test.run_snakecheck_preflight", return_value=(True, "All passed"))
-    @patch("battlesnake_harness.depth_test.run_depth_test", return_value=(True, {"overall": {"passed": True}}))
     @patch("ab_test.print_matrix_summary")
     @patch("ab_test.append_results_ledger")
     @patch("ab_test.run_pool_stage")
     def test_parity_pool_pass_proceeds_to_self_play_and_records_pool_data(
-        self, mock_pool_stage, mock_ledger, mock_summary, mock_depth, mock_unit, mock_dash_fn
+        self, mock_pool_stage, mock_ledger, mock_summary, mock_unit, mock_dash_fn
     ):
         """A PARITY target whose pool passes proceeds to self-play, producing final history with both pool and matrix data."""
         mock_dash = MagicMock()
@@ -184,12 +181,11 @@ class TestPoolGateEnforcement(unittest.TestCase):
 
     @patch("ab_test.ensure_dashboard_running")
     @patch("ab_test.run_snakecheck_preflight", return_value=(True, "All passed"))
-    @patch("battlesnake_harness.depth_test.run_depth_test", return_value=(True, {"overall": {"passed": True}}))
     @patch("ab_test.print_matrix_summary")
     @patch("ab_test.append_results_ledger")
     @patch("ab_test.run_pool_stage")
     def test_eval_improvement_requires_self_play_improvement(
-        self, mock_pool_stage, mock_ledger, mock_summary, mock_depth, mock_unit, mock_dash_fn
+        self, mock_pool_stage, mock_ledger, mock_summary, mock_unit, mock_dash_fn
     ):
         """EVAL_IMPROVEMENT reverts if self-play only reaches parity, and accepts if self-play achieves KEEP."""
         mock_dash = MagicMock()
@@ -266,12 +262,11 @@ class TestPoolGateEnforcement(unittest.TestCase):
 
     @patch("ab_test.ensure_dashboard_running")
     @patch("ab_test.run_snakecheck_preflight", return_value=(True, "All passed"))
-    @patch("battlesnake_harness.depth_test.run_depth_test", return_value=(True, {"overall": {"passed": True}}))
     @patch("ab_test.print_matrix_summary")
     @patch("ab_test.append_results_ledger")
     @patch("ab_test.run_pool_stage")
     def test_rule3_bug_fix_runs_pool_unconditionally(
-        self, mock_pool_stage, mock_ledger, mock_summary, mock_depth, mock_unit, mock_dash_fn
+        self, mock_pool_stage, mock_ledger, mock_summary, mock_unit, mock_dash_fn
     ):
         """Under Rule 3, all 4 stages (including Stage 3 Zoo Pool) execute unconditionally for BUG FIX."""
         mock_dash = MagicMock()
