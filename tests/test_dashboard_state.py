@@ -293,7 +293,7 @@ class TestDashboardCalculations(unittest.TestCase):
 
     def test_determine_interrupted_stage(self):
         self.assertEqual(
-            determine_interrupted_stage({"stop_reason": "Pre-flight snakecheck failed"}),
+            determine_interrupted_stage({"stop_reason": "Pre-flight check failed"}),
             "depth",
         )
         self.assertEqual(
