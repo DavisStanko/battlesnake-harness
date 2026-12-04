@@ -592,12 +592,7 @@ _CONN_ERR_RE = re.compile(r"(connection refused|Error getting snake metadata|dia
 # ── In-Process Simulation Engine ─────────────────────────────────────────────
 
 def _move_kwargs(move_fn: Any, turn_cache: Dict[str, Any]) -> Dict[str, Any]:
-    """Passes the shared turn cache only to strategies whose choose_move accepts it.
-
-    The documented strategy interface is choose_move(game_state, wrap, constrictor).
-    The cache is a harness-side optimization for strategies built to use it; a
-    black-box strategy must never be handed harness internals it did not ask for.
-    """
+    """Passes the turn cache only to a choose_move whose signature accepts it."""
     try:
         params = inspect.signature(move_fn).parameters
     except (TypeError, ValueError):
@@ -936,7 +931,7 @@ def simulate_single_game(
                 move_fn, game_state, wrap=wrap, constrictor=constrictor, **_move_kwargs(move_fn, turn_cache)
             )
             if elapsed > MOVE_TIMEOUT_SEC:
-                # Over the arena move limit: the reply is denied and the snake is eliminated.
+                # Over the 500 ms limit: reply denied, snake eliminated.
                 timed_out_ids.add(s_id)
                 continue
             moves[s_id] = chosen_move if (chosen_move in ("up", "down", "left", "right")) else "up"
@@ -1320,7 +1315,7 @@ def simulate_single_pool_game(
             moves[s_id] = chosen_move if (chosen_move in ("up", "down", "left", "right")) else "up"
 
         if eval_timed_out:
-            # Over the arena move limit: the reply is denied and the snake is eliminated.
+            # Over the 500 ms limit: reply denied, snake eliminated.
             moves.pop(eval_id, None)
             snakes = [s for s in snakes if s["id"] != eval_id]
             if not snakes:

@@ -249,12 +249,7 @@ def run_single_search(
     strat_module: Any,
     game_state: Dict[str, Any],
 ) -> Dict[str, Any]:
-    """
-    Executes a single search on a fixture state with clean memory/thread
-    contexts. The strategy runs at its own pace: the harness never sets a
-    budget on it. The call is timed externally, and a reply slower than the
-    arena move limit is flagged as a timeout.
-    """
+    """Executes a single search on a fixture state, timed externally against the move limit."""
     # Reset TT contexts for deterministic, independent runs
     if hasattr(strat_module, "clear_snake_contexts"):
         strat_module.clear_snake_contexts()

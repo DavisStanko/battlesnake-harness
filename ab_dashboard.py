@@ -40,8 +40,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-# Arena move limit in ms. Strategies set their own pace; this is only the
-# ceiling a reply is timed against, and the dashboard's default for it.
+# 500 ms, the arena move limit.
 DEFAULT_TIME_MS = 500
 
 _HISTORY_CACHE: Optional[list] = None
