@@ -57,7 +57,6 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 import importlib
-import inspect
 import importlib.util
 
 from ab_dashboard import DashboardClient, ensure_dashboard_running
@@ -591,18 +590,6 @@ _CONN_ERR_RE = re.compile(r"(connection refused|Error getting snake metadata|dia
 
 # ── In-Process Simulation Engine ─────────────────────────────────────────────
 
-def _move_kwargs(move_fn: Any, turn_cache: Dict[str, Any]) -> Dict[str, Any]:
-    """Passes the turn cache only to a choose_move whose signature accepts it."""
-    try:
-        params = inspect.signature(move_fn).parameters
-    except (TypeError, ValueError):
-        return {}
-    if "turn_cache" in params or any(
-        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
-    ):
-        return {"turn_cache": turn_cache}
-    return {}
-
 
 def _run_timed_move(
     move_fn: Any,
@@ -928,7 +915,7 @@ def simulate_single_game(
             )
 
             chosen_move, elapsed = _run_timed_move(
-                move_fn, game_state, wrap=wrap, constrictor=constrictor, **_move_kwargs(move_fn, turn_cache)
+                move_fn, game_state, wrap=wrap, constrictor=constrictor
             )
             if elapsed > MOVE_TIMEOUT_SEC:
                 # Over the 500 ms limit: reply denied, snake eliminated.
