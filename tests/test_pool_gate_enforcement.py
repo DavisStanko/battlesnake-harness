@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """
-test_pool_gate_enforcement.py — Tests enforcing the 3-stage pipeline:
-Depth Benchmark (Stage 1) -> Zoo Pool Gate (Stage 2) -> Self-Play Matrix (Stage 3).
+test_pool_gate_enforcement.py — Tests enforcing the 2-stage pipeline:
+Zoo Pool Gate (Stage 1) -> Self-Play Matrix (Stage 2).
 
 Verifies:
-1. Stage 2 Pool Gate fails loudly if pool cannot run when target requires pool.
-2. Stage 2 Pool Gate REVERT immediately rejects the candidate without running self-play.
-3. Stage 2 Pool Gate PASS proceeds to Stage 3 Self-Play, recording both pool and self-play data.
-4. For EVAL_IMPROVEMENT, self-play parity results in REVERT (improvement not proven),
+1. Stage 1 Pool Gate fails loudly if pool cannot run when target requires pool.
+2. Stage 1 Pool Gate REVERT immediately rejects the candidate without running self-play.
+3. Stage 1 Pool Gate PASS proceeds to Stage 2 Self-Play, recording both pool and self-play data.
+4. For IMPROVEMENT, self-play parity results in REVERT (improvement not proven),
    while self-play KEEP results in KEEP acceptance.
-5. A Rule 3 BUG FIX completes without pool.
+5. A Rule 3 run (PARITY with a reproducing scenario) executes the pool stage and completes.
 """
 
 import os
@@ -180,10 +180,10 @@ class TestPoolGateEnforcement(unittest.TestCase):
     @patch("ab_test.print_matrix_summary")
     @patch("ab_test.append_results_ledger")
     @patch("ab_test.run_pool_stage")
-    def test_eval_improvement_requires_self_play_improvement(
+    def test_improvement_requires_self_play_improvement(
         self, mock_pool_stage, mock_ledger, mock_summary, mock_dash_fn
     ):
-        """EVAL_IMPROVEMENT reverts if self-play only reaches parity, and accepts if self-play achieves KEEP."""
+        """IMPROVEMENT reverts if self-play only reaches parity, and accepts if self-play achieves KEEP."""
         mock_dash = MagicMock()
         mock_dash_fn.return_value = mock_dash
 
@@ -228,7 +228,7 @@ class TestPoolGateEnforcement(unittest.TestCase):
                 run_ab_test_engine(
                     desc="Eval improvement candidate",
                     modes="standard",
-                    target="EVAL_IMPROVEMENT",
+                    target="IMPROVEMENT",
                     skip_smoke=True,
                 )
 
@@ -248,7 +248,7 @@ class TestPoolGateEnforcement(unittest.TestCase):
                 run_ab_test_engine(
                     desc="Eval improvement candidate",
                     modes="standard",
-                    target="EVAL_IMPROVEMENT",
+                    target="IMPROVEMENT",
                     skip_smoke=True,
                 )
 
@@ -260,10 +260,10 @@ class TestPoolGateEnforcement(unittest.TestCase):
     @patch("ab_test.print_matrix_summary")
     @patch("ab_test.append_results_ledger")
     @patch("ab_test.run_pool_stage")
-    def test_rule3_bug_fix_runs_pool_unconditionally(
+    def test_rule3_parity_run_runs_pool_unconditionally(
         self, mock_pool_stage, mock_ledger, mock_summary, mock_dash_fn
     ):
-        """Under Rule 3, all 4 stages (including Stage 3 Zoo Pool) execute unconditionally for BUG FIX."""
+        """Under Rule 3, a proven blunder fix runs as PARITY: the pool stage executes and the run completes."""
         mock_dash = MagicMock()
         mock_dash_fn.return_value = mock_dash
         mock_pool_stage.return_value = {
@@ -303,7 +303,7 @@ class TestPoolGateEnforcement(unittest.TestCase):
                 run_ab_test_engine(
                     desc="fix: avoid illegal corner trap",
                     modes="standard",
-                    target="BUG FIX",
+                    target="PARITY",
                     skip_smoke=True,
                 )
 

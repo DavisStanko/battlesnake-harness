@@ -635,7 +635,7 @@ def derive_status_pill(data: Optional[Dict[str, Any]], current_time: Optional[fl
       (b) stop_type DISCONNECTED or FAILED, or status TEST_FAILURE -> FAILED (red)
       (c) a recommendation exists -> KEEP (green) or REJECT (red) by table:
             KEEP -> KEEP for every target
-            PARITY -> KEEP for targets PARITY, BUG FIX, HARNESS, REJECT for target IMPROVEMENT
+            PARITY -> KEEP for target PARITY, REJECT for target IMPROVEMENT
             REVERT -> REJECT
       (d) run ended with no recommendation -> FAILED (red)
     Rendered only when a run exists (no run = neither chip, ever).

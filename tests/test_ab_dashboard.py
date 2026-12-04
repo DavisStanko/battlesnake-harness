@@ -98,7 +98,7 @@ class TestDashboardSkip(unittest.TestCase):
                 threads=THREADS,
                 dash_client=client,
                 desc="Test Skip Mode",
-                is_bug_fix=False,
+                is_parity=False,
                 keep_threshold=51.5,
                 target="PARITY",
                 base_seed=12345,
@@ -173,7 +173,7 @@ class TestDashboardSkip(unittest.TestCase):
                     threads=THREADS,
                     dash_client=client,
                     desc="Test Multi Matrix Skip",
-                    is_bug_fix=False,
+                    is_parity=False,
                     keep_threshold=m["target_share"],
                     target="PARITY",
                     matrix_progress=matrix_progress,
@@ -892,13 +892,13 @@ class TestDashboardSkip(unittest.TestCase):
         self.state.handle_update({
             "action": "init",
             "run_type": "self",
-            "experiment_desc": "Fix hazard depth [TARGET: BUG FIX]",
-            "target": "BUG FIX",
+            "experiment_desc": "Fix hazard depth [TARGET: PARITY]",
+            "target": "PARITY",
             "pool_enabled": False,
             "pid": os.getpid(),
         })
         d = self.state.to_dict()
-        self.assertEqual(d["target"], "BUG FIX")
+        self.assertEqual(d["target"], "PARITY")
         self.assertFalse(d["pool_enabled"])
 
         # When pool_enabled is False, self-play suite progress only plans matrix games
@@ -980,7 +980,7 @@ class TestDashboardStatusPill(unittest.TestCase):
             "status": "RUNNING",
             "stop_type": "IN_PROGRESS",
             "recommendation": "PENDING",
-            "target": "BUG FIX",
+            "target": "PARITY",
         }
         self.assertEqual(derive_ui_state(base), "RUNNING")
         self.assertEqual(derive_status_pill(base)[:2], ("RUNNING", "running"))

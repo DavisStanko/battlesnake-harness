@@ -8,7 +8,7 @@ Acceptance criteria verified:
     - Sealed-parity sequence stops in PARITY
     - Unsealed sequence never stops early
     - Duel 1v1 sequences (positive, negative, parity, unsealed)
-(2) Deterministic CSV replay checks covering PARITY, BUG FIX, and IMPROVEMENT targets
+(2) Deterministic CSV replay checks covering PARITY and IMPROVEMENT targets
     in both 1v1 (Duel) and 4P modes:
     - Sealed verdict equals full-run verdict in every configuration
     - Games saved across early-stopping configurations
@@ -23,7 +23,7 @@ from battlesnake_harness.ab_test import (
     check_verdict_seal,
     compute_points_z_score,
     THRESHOLD_IMPROVEMENT,
-    THRESHOLD_BUG_FIX,
+    THRESHOLD_PARITY,
     Z_CRIT_KEEP,
     Z_CRIT_REGRESSION,
 )
@@ -106,7 +106,7 @@ class TestSyntheticVerdictSeal(unittest.TestCase):
         cand_points = [2.5] * 197
         is_sealed, decision, reason, (z_min, z_max) = check_verdict_seal(
             num_snakes=4,
-            target="BUG FIX",
+            target="PARITY",
             total_played=197,
             target_games=200,
             cand_points=cand_points,
@@ -180,10 +180,10 @@ class TestSyntheticVerdictSeal(unittest.TestCase):
         self.assertLess(z_min, -Z_CRIT_REGRESSION)
         self.assertGreater(z_max, Z_CRIT_KEEP)
 
-    def test_harness_verification_active_vs_disabled_verdicts_identical(self):
+    def test_parity_active_vs_disabled_verdicts_identical(self):
         """
-        (3) HARNESS VERIFICATION pipeline verification:
-        Simulates games under HARNESS VERIFICATION target with verdict seal check active
+        (3) PARITY pipeline verification:
+        Simulates games under PARITY target with verdict seal check active
         vs check disabled. Asserts produced verdicts are identical across all scenarios.
         """
         from battlesnake_harness.ab_test import classify_max_games_outcome
@@ -205,7 +205,7 @@ class TestSyntheticVerdictSeal(unittest.TestCase):
             for i in range(2, len(pts)):
                 is_sealed, dec, reason, bounds = check_verdict_seal(
                     num_snakes=4,
-                    target="HARNESS VERIFICATION",
+                    target="PARITY",
                     total_played=i,
                     target_games=200,
                     cand_points=pts[:i],
@@ -258,7 +258,7 @@ class TestSyntheticVerdictSeal(unittest.TestCase):
 
 class TestReplayCheckSyntheticRuns(unittest.TestCase):
     """
-    (2) Replay check over self-contained CSV game logs covering PARITY, BUG FIX,
+    (2) Replay check over self-contained CSV game logs covering PARITY and IMPROVEMENT,
     and IMPROVEMENT targets in both 1v1 and 4P modes without depending on ephemeral
     local ab_results/ab_history.json (capped to 10 runs).
     """
@@ -282,9 +282,9 @@ class TestReplayCheckSyntheticRuns(unittest.TestCase):
         # 200-game deterministic sequences exercising KEEP, PARITY, and REVERT early sealing.
         scenarios = [
             {
-                "label": "Duel BUG FIX -> KEEP",
+                "label": "Duel PARITY -> KEEP",
                 "num_snakes": 2,
-                "target": "BUG FIX",
+                "target": "PARITY",
                 "rows": self._build_csv_rows(winners=["variant"] * 120 + ["baseline"] * 80),
                 "expected": "KEEP",
             },
@@ -310,9 +310,9 @@ class TestReplayCheckSyntheticRuns(unittest.TestCase):
                 "expected": "PARITY",
             },
             {
-                "label": "4P BUG FIX -> REVERT",
+                "label": "4P PARITY -> REVERT",
                 "num_snakes": 4,
-                "target": "BUG FIX",
+                "target": "PARITY",
                 "rows": self._build_csv_rows(points=[0.5] * 200),
                 "expected": "REVERT",
             },
@@ -350,7 +350,7 @@ class TestReplayCheckSyntheticRuns(unittest.TestCase):
                 share = (w_all + 0.5 * d_all) / total_games * 100.0
                 se = (50.0 / (total_games ** 0.5))
                 z_final = (share - 50.0) / se
-                keep_thresh = THRESHOLD_IMPROVEMENT if sc["target"] == "IMPROVEMENT" else THRESHOLD_BUG_FIX
+                keep_thresh = THRESHOLD_IMPROVEMENT if sc["target"] == "IMPROVEMENT" else THRESHOLD_PARITY
                 full_decision, _, _ = classify_max_games_outcome(
                     var_win_share=share,
                     z_final=z_final,
