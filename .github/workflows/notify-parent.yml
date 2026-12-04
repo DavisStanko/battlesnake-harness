@@ -13,7 +13,7 @@ jobs:
     steps:
       - name: Dispatch to battlesnake
         env:
-          GH_TOKEN: ${{ secrets.PARENT_REPOS_PAT }}
+          GH_TOKEN: ${{ secrets.SUBMODULE_BUMP_PAT }}
         run: |
           gh api "repos/DavisStanko/battlesnake/dispatches" \
             -f event_type=submodule-updated \
