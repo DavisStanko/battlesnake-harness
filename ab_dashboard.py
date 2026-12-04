@@ -34,15 +34,14 @@ import urllib.parse
 import urllib.request
 import webbrowser
 from pathlib import Path
-from typing import Tuple, Dict, Any, Optional, List
+from typing import Tuple, Dict, Any, Optional, List, Set
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from strategies.constants import TIME_BUDGET_SEC
-
-DEFAULT_TIME_MS = int(round(TIME_BUDGET_SEC * 1000))
+# 500 ms, the arena move limit.
+DEFAULT_TIME_MS = 500
 
 _HISTORY_CACHE: Optional[list] = None
 _HISTORY_MTIME: float = 0.0

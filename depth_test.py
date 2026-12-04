@@ -46,9 +46,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from strategies.constants import TIME_BUDGET_SEC
-
 from battlesnake_harness.ab_test import (
+    MOVE_TIMEOUT_SEC,
     load_strategy_module,
     _setup_initial_board,
     _build_game_state,
@@ -61,7 +60,6 @@ from battlesnake_harness.ab_dashboard import ensure_dashboard_running
 DEFAULT_FIXTURES_DIR = Path(__file__).resolve().parent / "positions"
 DEFAULT_MODES = ["standard", "constrictor", "royale", "duel"]
 DEFAULT_TURNS = [25, 50, 75]
-DEFAULT_TIME_MS = int(round(TIME_BUDGET_SEC * 1000))
 DEFAULT_REPEATS = 5
 DEFAULT_WORKERS = min(os.cpu_count() or 4, 7)
 
@@ -123,130 +121,124 @@ def generate_fixtures(
     output_dir.mkdir(parents=True, exist_ok=True)
     print(f"[GENERATE] Generating deterministic fixtures into {output_dir}...")
 
-    # Load baseline strategy for generation with 35ms moves (accurate survival path)
     base_mod = load_strategy_module("strategies.strategy_baseline")
-    orig_budget = getattr(base_mod, "TIME_BUDGET_SEC", TIME_BUDGET_SEC)
-    base_mod.TIME_BUDGET_SEC = 0.035
 
-    try:
-        for mode in modes:
-            cfg = MODE_CONFIGS.get(mode, {
-                "game_num": 1,
-                "num_snakes": 2 if mode == "duel" else 4,
-                "seed": 1,
-                "turns": list(turns) if turns else [25, 50, 75],
-                "phases": ["Early", "Mid", "Late"],
-            })
-            mode_turns = cfg["turns"] if (turns is None or list(turns) == DEFAULT_TURNS) else list(turns)
-            mode_phases = cfg.get("phases", ["Early", "Mid", "Late"])
-            game_num = cfg.get("game_num", 1)
-            num_snakes = cfg.get("num_snakes", 2 if mode == "duel" else 4)
-            seed = cfg.get("seed", 1)
+    for mode in modes:
+        cfg = MODE_CONFIGS.get(mode, {
+            "game_num": 1,
+            "num_snakes": 2 if mode == "duel" else 4,
+            "seed": 1,
+            "turns": list(turns) if turns else [25, 50, 75],
+            "phases": ["Early", "Mid", "Late"],
+        })
+        mode_turns = cfg["turns"] if (turns is None or list(turns) == DEFAULT_TURNS) else list(turns)
+        mode_phases = cfg.get("phases", ["Early", "Mid", "Late"])
+        game_num = cfg.get("game_num", 1)
+        num_snakes = cfg.get("num_snakes", 2 if mode == "duel" else 4)
+        seed = cfg.get("seed", 1)
 
-            wrap = mode in ("wrapped", "wrapped-constrictor", "spicy-meteors")
-            constrictor = mode in ("constrictor", "wrapped-constrictor")
+        wrap = mode in ("wrapped", "wrapped-constrictor", "spicy-meteors")
+        constrictor = mode in ("constrictor", "wrapped-constrictor")
 
-            board, snakes, rng = _setup_initial_board(
-                seed=seed,
-                game_num=game_num,
-                num_snakes=num_snakes,
-                mode=mode,
-            )
+        board, snakes, rng = _setup_initial_board(
+            seed=seed,
+            game_num=game_num,
+            num_snakes=num_snakes,
+            mode=mode,
+        )
 
-            print(f"  [GENERATE] Simulating {mode} game (game_num={game_num}, snakes={num_snakes}, seed={seed})...")
+        print(f"  [GENERATE] Simulating {mode} game (game_num={game_num}, snakes={num_snakes}, seed={seed})...")
 
-            game_id = f"game_{mode}_{seed}"
-            max_turn = max(mode_turns)
-            for turn in range(max_turn + 1):
-                if len(snakes) == 0:
-                    raise RuntimeError(f"All snakes died prematurely at turn {turn} in mode {mode}!")
+        game_id = f"game_{mode}_{seed}"
+        max_turn = max(mode_turns)
+        for turn in range(max_turn + 1):
+            if len(snakes) == 0:
+                raise RuntimeError(f"All snakes died prematurely at turn {turn} in mode {mode}!")
 
-                if turn in mode_turns:
-                    idx = mode_turns.index(turn)
-                    phase = mode_phases[idx] if idx < len(mode_phases) else f"Turn {turn}"
-                    title = f"{mode.capitalize()} {phase}"
+            if turn in mode_turns:
+                idx = mode_turns.index(turn)
+                phase = mode_phases[idx] if idx < len(mode_phases) else f"Turn {turn}"
+                title = f"{mode.capitalize()} {phase}"
 
-                    # Construct full Battlesnake game state from the perspective of the primary snake (snakes[0])
-                    primary_snake = snakes[0]
-                    game_state = _build_game_state(
-                        current_snake=primary_snake,
-                        active_snakes=snakes,
-                        current_food=board.get("food", []),
-                        board_width=board["width"],
-                        board_height=board["height"],
-                        turn=turn,
-                        game_id=f"fixture_{mode}_turn{turn}",
-                        mode=mode,
-                        hazards=board.get("hazards", []),
-                    )
-                    game_state["phase"] = phase
-                    game_state["title"] = title
+                # Construct full Battlesnake game state from the perspective of the primary snake (snakes[0])
+                primary_snake = snakes[0]
+                game_state = _build_game_state(
+                    current_snake=primary_snake,
+                    active_snakes=snakes,
+                    current_food=board.get("food", []),
+                    board_width=board["width"],
+                    board_height=board["height"],
+                    turn=turn,
+                    game_id=f"fixture_{mode}_turn{turn}",
+                    mode=mode,
+                    hazards=board.get("hazards", []),
+                )
+                game_state["phase"] = phase
+                game_state["title"] = title
 
-                    fixture_path = output_dir / f"{mode}_turn{turn}.json"
-                    with open(fixture_path, "w", encoding="utf-8") as f:
-                        json.dump(game_state, f, indent=2)
+                fixture_path = output_dir / f"{mode}_turn{turn}.json"
+                with open(fixture_path, "w", encoding="utf-8") as f:
+                    json.dump(game_state, f, indent=2)
 
-                    print(
-                        f"    -> Saved {fixture_path.name}: {title} "
-                        f"(snakes={len(snakes)}, food={len(board.get('food', []))}, "
-                        f"hazards={len(board.get('hazards', []))})"
-                    )
-
-                # Simulate one turn forward
-                moves: Dict[str, str] = {}
-                for sn in snakes:
-                    gs = _build_game_state(
-                        current_snake=sn,
-                        active_snakes=snakes,
-                        current_food=board.get("food", []),
-                        board_width=board["width"],
-                        board_height=board["height"],
-                        turn=turn,
-                        game_id=game_id,
-                        mode=mode,
-                        hazards=board.get("hazards", []),
-                    )
-                    m, _ = _run_timed_move(base_mod.choose_move, gs, wrap=wrap, constrictor=constrictor)
-                    moves[sn["id"]] = m or "up"
-
-                board, snakes = simulate_turn(
-                    board, snakes, moves, wrap=wrap, constrictor=constrictor, hazard_damage=14
+                print(
+                    f"    -> Saved {fixture_path.name}: {title} "
+                    f"(snakes={len(snakes)}, food={len(board.get('food', []))}, "
+                    f"hazards={len(board.get('hazards', []))})"
                 )
 
-                # Mode-specific updates
-                if mode == "royale":
-                    sauce_depth = min((turn + 1) // 25, (board["width"] + 1) // 2)
-                    if sauce_depth > 0:
-                        w, h = board["width"], board["height"]
-                        board["hazards"] = [
-                            {"x": x, "y": y}
-                            for x in range(w)
-                            for y in range(h)
-                            if min(x, w - 1 - x, y, h - 1 - y) < sauce_depth
-                        ]
-                elif not constrictor:
-                    # Food replenishment
-                    occupied = {(seg["x"], seg["y"]) for sn in snakes for seg in sn["body"]}
-                    occupied.update((f["x"], f["y"]) for f in board.get("food", []))
-                    unoccupied = [
-                        (x, y)
-                        for x in range(board["width"])
-                        for y in range(board["height"])
-                        if (x, y) not in occupied
-                    ]
-                    num_food = len(board.get("food", []))
-                    food_needed = 0
-                    if num_food < 1:
-                        food_needed = 1 - num_food
-                    elif rng.randint(1, 100) <= 15:
-                        food_needed = 1
-                    if food_needed > 0 and unoccupied:
-                        rng.shuffle(unoccupied)
-                        for p in unoccupied[:food_needed]:
-                            board["food"].append({"x": p[0], "y": p[1]})
+            # Simulate one turn forward
+            moves: Dict[str, str] = {}
+            for sn in snakes:
+                gs = _build_game_state(
+                    current_snake=sn,
+                    active_snakes=snakes,
+                    current_food=board.get("food", []),
+                    board_width=board["width"],
+                    board_height=board["height"],
+                    turn=turn,
+                    game_id=game_id,
+                    mode=mode,
+                    hazards=board.get("hazards", []),
+                )
+                m, _ = _run_timed_move(base_mod.choose_move, gs, wrap=wrap, constrictor=constrictor)
+                moves[sn["id"]] = m or "up"
 
-    finally:
-        base_mod.TIME_BUDGET_SEC = orig_budget
+            board, snakes = simulate_turn(
+                board, snakes, moves, wrap=wrap, constrictor=constrictor, hazard_damage=14
+            )
+
+            # Mode-specific updates
+            if mode == "royale":
+                sauce_depth = min((turn + 1) // 25, (board["width"] + 1) // 2)
+                if sauce_depth > 0:
+                    w, h = board["width"], board["height"]
+                    board["hazards"] = [
+                        {"x": x, "y": y}
+                        for x in range(w)
+                        for y in range(h)
+                        if min(x, w - 1 - x, y, h - 1 - y) < sauce_depth
+                    ]
+            elif not constrictor:
+                # Food replenishment
+                occupied = {(seg["x"], seg["y"]) for sn in snakes for seg in sn["body"]}
+                occupied.update((f["x"], f["y"]) for f in board.get("food", []))
+                unoccupied = [
+                    (x, y)
+                    for x in range(board["width"])
+                    for y in range(board["height"])
+                    if (x, y) not in occupied
+                ]
+                num_food = len(board.get("food", []))
+                food_needed = 0
+                if num_food < 1:
+                    food_needed = 1 - num_food
+                elif rng.randint(1, 100) <= 15:
+                    food_needed = 1
+                if food_needed > 0 and unoccupied:
+                    rng.shuffle(unoccupied)
+                    for p in unoccupied[:food_needed]:
+                        board["food"].append({"x": p[0], "y": p[1]})
+
 
     print("[GENERATE] Fixture generation complete. All fixtures verified.")
 
@@ -256,38 +248,18 @@ def generate_fixtures(
 def run_single_search(
     strat_module: Any,
     game_state: Dict[str, Any],
-    time_ms: int,
 ) -> Dict[str, Any]:
-    """
-    Executes a single search on a fixture state using identical time budget and
-    clean memory/thread contexts as the live server.
-    """
-    # 1. Reset TT contexts for deterministic, independent runs
+    """Executes a single search on a fixture state, timed externally against the move limit."""
+    # Reset TT contexts for deterministic, independent runs
     if hasattr(strat_module, "clear_snake_contexts"):
         strat_module.clear_snake_contexts()
-
-    # 2. Configure time budget
-    time_sec = time_ms / 1000.0
-    strat_module.TIME_BUDGET_SEC = time_sec
-
-    # Update strategies.constants
-    import strategies.constants as const
-    const.TIME_BUDGET_SEC = time_sec
-
-    # In live server / strategy_baseline, choose_move calculates:
-    #   budget = 0.470 - elapsed_since_arrival - 0.030 (i.e. 0.440s ceiling)
-    # Adjust t0 anchor if time_sec exceeds 0.440s so the full requested time_sec is searched
-    if time_sec > 0.440:
-        t0_adj = time.perf_counter() + (time_sec - 0.440)
-    else:
-        t0_adj = time.perf_counter()
 
     ruleset_name = game_state.get("game", {}).get("ruleset", {}).get("name", "standard")
     wrap = ruleset_name in ("wrapped", "wrapped-constrictor", "spicy-meteors")
     constrictor = ruleset_name in ("constrictor", "wrapped-constrictor")
 
     t_wall_start = time.perf_counter()
-    move = strat_module.choose_move(game_state, wrap=wrap, constrictor=constrictor, t0=t0_adj)
+    move = strat_module.choose_move(game_state, wrap=wrap, constrictor=constrictor)
     wall_elapsed = time.perf_counter() - t_wall_start
 
     depth = int(getattr(strat_module, "LAST_SEARCH_DEPTH", 0))
@@ -305,6 +277,7 @@ def run_single_search(
         "nodes": nodes,
         "elapsed_sec": wall_elapsed,
         "nps": nps,
+        "timed_out": wall_elapsed > MOVE_TIMEOUT_SEC,
     }
 
 
@@ -314,7 +287,6 @@ def evaluate_position(
     baseline_mod: Any,
     variant_mod: Any,
     fixture_path: Path,
-    time_ms: int = DEFAULT_TIME_MS,
     repeats: int = DEFAULT_REPEATS,
 ) -> Dict[str, Any]:
     """
@@ -330,11 +302,11 @@ def evaluate_position(
     for rep in range(repeats):
         # Interleave runs: alternate execution order across repeats to eliminate thermal/order bias
         if rep % 2 == 0:
-            b_res = run_single_search(baseline_mod, game_state, time_ms)
-            v_res = run_single_search(variant_mod, game_state, time_ms)
+            b_res = run_single_search(baseline_mod, game_state)
+            v_res = run_single_search(variant_mod, game_state)
         else:
-            v_res = run_single_search(variant_mod, game_state, time_ms)
-            b_res = run_single_search(baseline_mod, game_state, time_ms)
+            v_res = run_single_search(variant_mod, game_state)
+            b_res = run_single_search(baseline_mod, game_state)
 
         base_runs.append(b_res)
         var_runs.append(v_res)
@@ -380,18 +352,19 @@ def evaluate_position(
         "base_move": base_modal_move,
         "var_move": var_modal_move,
         "agreement_pct": agreement_pct,
+        "base_timeouts": sum(1 for r in base_runs if r["timed_out"]),
+        "var_timeouts": sum(1 for r in var_runs if r["timed_out"]),
     }
 
 
-def _evaluate_position_worker(args: Tuple[str, str, str, int, int, str, int, str, str]) -> Dict[str, Any]:
-    fpath_str, baseline_strat, variant_strat, time_ms, repeats, mode, turn, phase, title = args
+def _evaluate_position_worker(args: Tuple[str, str, str, int, str, int, str, str]) -> Dict[str, Any]:
+    fpath_str, baseline_strat, variant_strat, repeats, mode, turn, phase, title = args
     base_mod = load_strategy_module(resolve_strategy_name(baseline_strat))
     var_mod = load_strategy_module(resolve_strategy_name(variant_strat))
     res = evaluate_position(
         baseline_mod=base_mod,
         variant_mod=var_mod,
         fixture_path=Path(fpath_str),
-        time_ms=time_ms,
         repeats=repeats,
     )
     res["mode"] = mode
@@ -442,7 +415,6 @@ def is_eval_improvement_target(target: Optional[str]) -> bool:
 def run_depth_test(
     baseline_strat: str = "strategies.strategy_baseline",
     variant_strat: str = "strategies.strategy_variant",
-    time_ms: int = DEFAULT_TIME_MS,
     repeats: int = DEFAULT_REPEATS,
     fixtures_dir: Path = DEFAULT_FIXTURES_DIR,
     modes: Sequence[str] = DEFAULT_MODES,
@@ -463,7 +435,7 @@ def run_depth_test(
     print(f" Battlesnake Fixed-Position Depth Tester")
     print(f" Baseline: {baseline_strat}")
     print(f" Variant:  {variant_strat}")
-    print(f" Budget:   {time_ms} ms | Repeats: {repeats} per position | Workers: {workers}")
+    print(f" Move limit: {int(MOVE_TIMEOUT_SEC * 1000)} ms (arena rule; strategies set their own pace) | Repeats: {repeats} per position | Workers: {workers}")
     if target:
         if parity_mode:
             gate_desc = "Strict Non-Regression Gate (Depth >= 0, Mode NPS >= 0.90x, Overall NPS >= 0.95x)"
@@ -530,7 +502,7 @@ def run_depth_test(
                 early_stop_high=100.0,
                 early_stop_low=0.0,
                 threads=workers,
-                experiment_desc=f"Depth Benchmark: {variant_strat} vs {baseline_strat} ({time_ms}ms, {repeats} reps, {workers} workers)",
+                experiment_desc=f"Depth Benchmark: {variant_strat} vs {baseline_strat} ({repeats} reps, {workers} workers)",
                 game_mode=modes[0] if modes else "standard",
                 num_snakes=4,
                 target_win_share=50.0,
@@ -541,7 +513,7 @@ def run_depth_test(
             )
         dash_client.init_depth(
             total_positions=total_positions,
-            time_ms=time_ms,
+            time_ms=int(MOVE_TIMEOUT_SEC * 1000),
             repeats=repeats,
         )
 
@@ -550,7 +522,7 @@ def run_depth_test(
     flagged_regressions: List[str] = []
 
     tasks = [
-        (fpath_str, baseline_strat, variant_strat, time_ms, repeats, mode, turn, phase, title)
+        (fpath_str, baseline_strat, variant_strat, repeats, mode, turn, phase, title)
         for fpath_str, mode, turn, phase, title in fixture_items
     ]
 
@@ -775,6 +747,14 @@ def run_depth_test(
     else:
         print("\n[SUCCESS] No depth or throughput regressions detected across tested modes.")
 
+    total_timeouts = sum(
+        r.get("base_timeouts", 0) + r.get("var_timeouts", 0)
+        for results in mode_results.values()
+        for r in results
+    )
+    if total_timeouts:
+        print(f"\n[WARNING] {total_timeouts} search(es) exceeded the {int(MOVE_TIMEOUT_SEC * 1000)} ms move limit and would be denied in a real game.")
+
     if dash_client is not None:
         t_depth_duration = time.time() - t_suite_start
         dash_client.finish_depth(
@@ -861,12 +841,6 @@ def parse_args() -> argparse.Namespace:
         help="Variant strategy module path or name ('variant' / 'strategies.strategy_variant').",
     )
     parser.add_argument(
-        "--time-ms",
-        type=int,
-        default=DEFAULT_TIME_MS,
-        help="Search budget per move in milliseconds.",
-    )
-    parser.add_argument(
         "--repeats",
         type=int,
         default=DEFAULT_REPEATS,
@@ -925,7 +899,6 @@ def main() -> None:
     passed, _ = run_depth_test(
         baseline_strat=args.baseline,
         variant_strat=args.variant,
-        time_ms=args.time_ms,
         repeats=args.repeats,
         fixtures_dir=fixtures_dir,
         modes=modes,
