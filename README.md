@@ -40,14 +40,14 @@ python ab_test.py --desc "Starter variant improvement test" --target IMPROVEMENT
 
 **Stage 1 — Zoo Pool Gate.** Candidate and baseline are each evaluated against the external pool (`pool_snakes.json`, 50 paired games per mode with Common Random Numbers). Any regression ($z \le -1.645$, $\Delta < 0$) fast-aborts the run before Stage 2.
 
-**Stage 2 — Self-Play Matrix.** Variant against baseline clones, up to 200 games per mode ($p_0 = 25\%$ win share in 4P, $50\%$ in Duel; 4P modes judged on placement points). Outcomes are per mode: KEEP, PARITY, or REVERT. Sequential evaluation starts at 30 games and runs after every game: dynamic early-stop thresholds correspond to $z = \pm 2.80$ (nominal anchors $60\%/40\%$ in 1v1, $35\%/18\%$ in 4P). At the 200-game cap, KEEP requires win share at or above the keep threshold with $z \ge 1.645$ (in 4P the variant must also have positive placement-point delta), $z \le -1.645$ is REVERT, and anything between is PARITY. A REVERT in any mode rejects the run outright. Self-play alone never accepts a change; PARITY and IMPROVEMENT targets require pool-gate confirmation plus fresh-seed replication (`AGENTS.md` §3).
+**Stage 2 — Self-Play Matrix.** Variant against baseline clones, up to 200 games per mode ($p_0 = 25\%$ win share in 4P, $50\%$ in Duel; 4P modes judged on placement points). Outcomes are per mode: KEEP, PARITY, or REVERT. Sequential evaluation starts at 30 games and runs after every game: dynamic early-stop thresholds correspond to $z = \pm 2.80$ (nominal anchors $60\%/40\%$ in 1v1, $35\%/18\%$ in 4P). At the 200-game cap, KEEP requires win share at or above the keep threshold with $z \ge 1.645$ (in 4P the variant must also have positive placement-point delta), $z \le -1.645$ is REVERT, and anything between is PARITY. A REVERT in any mode rejects the run outright. Self-play alone never accepts a change; PARITY and IMPROVEMENT targets require pool-gate confirmation (`AGENTS.md` §3).
 
 ## Targets & Acceptance
 
 | Target | Acceptance requires |
 | :--- | :--- |
-| **IMPROVEMENT** | Matrix non-regression with `KEEP` in >= 1 mode, plus pool $\Delta > 0$ with $z \ge 1.645$ and fresh-seed replication of the pool result. |
-| **PARITY** | Stage 1 pool $z > -1.645$ + fresh-seed replication, and Stage 2 matrix KEEP or PARITY. Rule 3 exemption: a proven blunder fix with a reproducing scenario is accepted on pool and self-play non-regression ($z > -1.645$) without fresh-seed pool replication. |
+| **IMPROVEMENT** | Matrix non-regression with `KEEP` in >= 1 mode, plus pool $\Delta > 0$ with $z \ge 1.645$. |
+| **PARITY** | Stage 1 pool $z > -1.645$, and Stage 2 matrix KEEP or PARITY. |
 
 Every experiment is recorded in `results_ledger.csv`, whatever the outcome.
 

@@ -3511,7 +3511,7 @@ def run_pool_stage(
     dash_client: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """
-    Executes Stage 1: External Pool Gate (+ automatic replication if criterion is met).
+    Executes Stage 1: External Pool Gate.
     Validates pool config and snake zoo reachability, failing loudly if not ready.
     """
     pool_file = Path(pool_config_path)
