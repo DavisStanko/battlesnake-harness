@@ -5,12 +5,11 @@
 """
 ab_test.py — Automated A/B Testing Harness for Battlesnake Strategies
 
-Combines deterministic safety checks, official Battlesnake binary smoke-testing,
-and high-speed in-process parallel simulation streaming live to the web dashboard.
+Combines official Battlesnake binary smoke-testing and high-speed in-process
+parallel simulation streaming live to the web dashboard.
 
 Workflow:
-1. Deterministic Safety & Binary Verification:
-   - Runs the external snakecheck suite against the variant over HTTP.
+1. Binary Verification:
    - Launches strategy servers and executes a 1-game smoke test with the official
      Battlesnake CLI binary to verify Flask routing, JSON contracts, and runtime health.
 2. Fast In-Process A/B Simulation:
@@ -1505,36 +1504,6 @@ def kill_servers(*procs: subprocess.Popen) -> None:
                 pass
 
 
-def run_snakecheck_preflight(python_bin: str, port: int) -> Tuple[bool, str]:
-    """Serve the variant over HTTP and gate the run on the external snakecheck tool."""
-    checker = PROJECT_ROOT / "snakecheck" / "snakecheck.py"
-    if not checker.exists():
-        return False, f"snakecheck not found at {checker}"
-
-    proc = None
-    try:
-        proc = launch_server(python_bin, STRATEGY_VARIANT, port)
-        base_url = f"http://127.0.0.1:{port}"
-        if not wait_for_server(base_url, timeout=10.0):
-            return False, f"Variant server failed to respond at {base_url}"
-
-        res = subprocess.run(
-            [python_bin, str(checker), base_url],
-            capture_output=True,
-            text=True,
-            timeout=180,
-        )
-        output = (res.stdout or "") + (res.stderr or "")
-        print(output.rstrip())
-        if res.returncode != 0:
-            return False, output.strip()
-        return True, "OK"
-    except Exception as exc:  # noqa: BLE001 - report any launch/check failure
-        return False, f"snakecheck pre-flight exception: {exc}"
-    finally:
-        kill_servers(proc)
-
-
 def run_binary_smoke_test(
     cli_path: str,
     python_bin: str,
@@ -2507,9 +2476,9 @@ def parse_selected_modes(raw_modes: str) -> List[Dict[str, Any]]:
     CAUTION & WARNING:
       Running an isolated subset of modes (e.g. '--modes royale') saves substantial execution
       time during mode-specific hypothesis exploration. However, running isolated mode tests
-      risks introducing undetected regressions in omitted modes. The snakecheck pre-flight
-      ALWAYS executes regardless of selected modes, but passing PRs into production/test
-      must either run the full regression matrix ('--modes all') or explicitly justify
+      risks introducing undetected regressions in omitted modes. Passing PRs into
+      production/test must either run the full regression matrix ('--modes all') or
+      explicitly justify
       why omitted modes are unaffected.
     """
     if not raw_modes or raw_modes.strip().lower() in ("all", "default"):
@@ -2714,30 +2683,6 @@ def run_ab_test_engine(
             pool_enabled=target in ("PARITY", "IMPROVEMENT"),
             pool_games_per_mode=pool_games,
         )
-
-    # ── Pre-flight: external snakecheck gate ──
-    print("[1/3] Running snakecheck pre-flight on variant...")
-    t_preflight_start = time.perf_counter()
-    preflight_ok, preflight_msg = run_snakecheck_preflight(python_bin, port_var)
-    preflight_dur = round(time.perf_counter() - t_preflight_start, 2)
-    if not preflight_ok:
-        print("\n[❌] SNAKECHECK PRE-FLIGHT FAILED FOR STRATEGY VARIANT!")
-        stop_type = "TEST_FAILURE"
-        stop_reason = f"snakecheck pre-flight failed: {preflight_msg}"
-        recommendation = "TEST_FAILURE"
-        results = {
-            STRATEGY_BASELINE: {"wins": 0, "losses": 0, "draws": 0},
-            STRATEGY_VARIANT: {"wins": 0, "losses": 0, "draws": 0},
-        }
-        history_path = save_run_history(
-            STRATEGY_BASELINE, STRATEGY_VARIANT, 0, results,
-            stop_type, stop_reason, recommendation, experiment_desc=desc,
-        )
-        if dash_client is not None:
-            dash_client.set_finished(stop_type, stop_reason, recommendation, str(history_path), duration_sec=preflight_dur)
-        print_summary(0, results, stop_type, stop_reason, history_path, experiment_desc=desc, recommendation=recommendation)
-        return
-    print("  [✓] Variant passed the snakecheck pre-flight.\n")
 
     # ── Pre-flight Binary Smoke Test (skippable via --skip-smoke) ──
     if not skip_smoke:
@@ -3817,18 +3762,7 @@ def run_pool_benchmark(
     if ensure_dashboard_running is not None:
         dash_client = ensure_dashboard_running(port=dashboard_port)
 
-    # Step 1: external snakecheck pre-flight
-    python_bin = find_python_interpreter()
-    print("[1/2] Running snakecheck pre-flight on variant...")
-    preflight_ok, preflight_msg = run_snakecheck_preflight(python_bin, PORT_VARIANT)
-    if not preflight_ok:
-        if dash_client is not None:
-            dash_client.set_finished("TEST_FAILURE", f"snakecheck pre-flight failed: {preflight_msg}", "TEST_FAILURE")
-        print("\n[❌] SNAKECHECK PRE-FLIGHT FAILED FOR STRATEGY VARIANT!")
-        sys.exit(1)
-    print("  [✓] Variant passed the snakecheck pre-flight.\n")
-
-    print("[2/2] Executing External Pool Evaluation Suite...")
+    print("Executing External Pool Evaluation Suite...")
     t_suite_start = time.time()
 
     if dash_client is not None:

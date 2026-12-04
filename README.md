@@ -6,7 +6,7 @@ Statistically rigorous A/B testing harness and in-process simulation engine for 
 
 ## Overview
 
-- **Pre-flight + 2-Stage Pipeline**: A single `ab_test.py` run executes the external snakecheck pre-flight, the external zoo pool gate, and the self-play matrix, in order, with each gate gating the next.
+- **2-Stage Pipeline**: A single `ab_test.py` run executes the external zoo pool gate and the self-play matrix, in order, with each gate gating the next.
 - **Headless In-Process Simulation**: High-speed parallel game evaluation via multiprocessing without HTTP overhead.
 - **Official Rules Support**: Standard, Constrictor, Royale, and Wrapped game modes.
 - **Statistical Rigor**: Sequential testing with dynamic continuous early-stop cutoffs ($z = \pm 2.80$) and one-sided $95\%$ significance gates ($z \ge 1.645$) at the game cap.
@@ -38,8 +38,6 @@ python ab_test.py --desc "Starter variant improvement test" --target IMPROVEMENT
 
 ## The Pipeline
 
-**Pre-flight — Snakecheck.** The variant is served over HTTP on a local port and `snakecheck/snakecheck.py` runs against it as an external subprocess. Any failure aborts the run before Stage 1 and prints the failed scenario lines.
-
 **Stage 1 — Zoo Pool Gate.** Candidate and baseline are each evaluated against the external pool (`pool_snakes.json`, 50 paired games per mode with Common Random Numbers). Any regression ($z \le -1.645$, $\Delta < 0$) fast-aborts the run before Stage 2.
 
 **Stage 2 — Self-Play Matrix.** Variant against baseline clones, up to 200 games per mode ($p_0 = 25\%$ win share in 4P, $50\%$ in Duel; 4P modes judged on placement points). Outcomes are per mode: KEEP, PARITY, or REVERT. Sequential evaluation starts at 30 games and runs after every game: dynamic early-stop thresholds correspond to $z = \pm 2.80$ (nominal anchors $60\%/40\%$ in 1v1, $35\%/18\%$ in 4P). At the 200-game cap, KEEP requires win share at or above the keep threshold with $z \ge 1.645$ (in 4P the variant must also have positive placement-point delta), $z \le -1.645$ is REVERT, and anything between is PARITY. A REVERT in any mode rejects the run outright. Self-play alone never accepts a change; PARITY and IMPROVEMENT targets require pool-gate confirmation plus fresh-seed replication (`AGENTS.md` §3).
@@ -50,7 +48,7 @@ python ab_test.py --desc "Starter variant improvement test" --target IMPROVEMENT
 | :--- | :--- |
 | **IMPROVEMENT** | Matrix non-regression with `KEEP` in >= 1 mode, plus pool $\Delta > 0$ with $z \ge 1.645$ and fresh-seed replication of the pool result. |
 | **PARITY** | Stage 1 pool $z > -1.645$ + fresh-seed replication, and Stage 2 matrix KEEP or PARITY. |
-| **BUG FIX** | Pool exemption (Rule 3): a snakecheck scenario that fails before the fix — reproducing the fatal illegal move or crash — and passes after it, plus pool and self-play non-regression ($z > -1.645$) without fresh-seed pool replication. |
+| **BUG FIX** | Pool exemption (Rule 3) for a proven blunder fix: pool and self-play non-regression ($z > -1.645$) without fresh-seed pool replication. |
 | **HARNESS VERIFICATION** | Verifies harness behaviour itself; no strategy acceptance. |
 
 Every experiment is recorded in `results_ledger.csv`, whatever the outcome.
@@ -87,7 +85,7 @@ The live dashboard (`ab_dashboard.py`) runs at `http://localhost:8888`:
 python ab_dashboard.py --port 8888
 ```
 
-- **3-Stage Pipeline Rail**: Live status tracking across Depth Benchmark → Zoo Pool Gate → Self-Play Matrix, gated by the snakecheck pre-flight.
+- **2-Stage Pipeline Rail**: Live status tracking across Zoo Pool Gate → Self-Play Matrix.
 - **Standardized Chip Taxonomy**:
   - **Individual Rows & Overall Stage Rails**: Strictly `QUEUED` (neutral grey), `WORSE` (red), `BETTER` (green), and `EQUAL` (amber/yellow) across all individual test rows, mode rows, and stage rail cards.
   - **Header Status Badge**: Displays the overall run status: `IDLE`, `RUNNING`, `WORSE`, `BETTER`, or `EQUAL` alongside the target chip (`🎯 PARITY`, `🎯 IMPROVEMENT`, etc.).

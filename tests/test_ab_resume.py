@@ -146,7 +146,6 @@ class TestAbCheckpointResume(unittest.TestCase):
             remaining_game_nums = [t[0] for t in captured_tasks]
             self.assertEqual(remaining_game_nums, [3, 5])
 
-    @patch("ab_test.run_snakecheck_preflight", return_value=(True, "All passed"))
     @patch("ab_test.ensure_dashboard_running")
     @patch("ab_test.run_binary_smoke_test")
     @patch("ab_test._run_single_mode_simulation")
@@ -162,7 +161,7 @@ class TestAbCheckpointResume(unittest.TestCase):
     })
     @patch("ab_test.print_matrix_summary")
     def test_matrix_resume_skips_completed_mode(
-        self, mock_summary, mock_pool_stage, mock_sim, mock_smoke, mock_dash_fn, mock_unit_tests
+        self, mock_summary, mock_pool_stage, mock_sim, mock_smoke, mock_dash_fn
     ):
         """
         Verify that run_ab_test_engine with --resume skips simulation for modes
