@@ -89,9 +89,9 @@ python ab_dashboard.py --port 8888
   - **Header Status Badge**: Displays the overall run status: `IDLE`, `RUNNING`, `WORSE`, `BETTER`, or `EQUAL` alongside the target chip (`🎯 PARITY`, `🎯 IMPROVEMENT`, etc.).
   - **Run History Verdict**: Text is strictly `KEPT` or `REVERTED`, color-coded to reflect outcome quality: green for improvement (`BETTER`), yellow for parity (`EQUAL`, e.g. equal but reverted), and red for regression (`WORSE`).
 - **Normalized Stage Card Sizing**:
-  - Cards 1 (Depth Benchmark), 2 (Zoo Pool Gate), and 3 (Self-Play Matrix) are locked to an identical normalized fixed height (275px panel, 220px body with `overflow-y: hidden`). Each fits all 4 standardized mode rows with **zero scrollbars, zero clipped text, and zero dead whitespace**.
-  - Stage inspection is directly addressable via query parameter or URL hash (`?stage=depth|self|pool` or `#depth`, `#pool`, etc.).
-- **Run History (10-Column Ledger)**: One row per recorded run (Date, Experiment, Tests, Depth, Src, Constrictor, Royale, Duel, Standard, Verdict). Stacks self-play and pool results in each mode column when both are present, labeled once per row in the Src column.
+  - Cards 1 (Zoo Pool Gate) and 2 (Self-Play Matrix) are locked to an identical normalized fixed height (275px panel, 220px body with `overflow-y: hidden`). Each fits all 4 standardized mode rows with **zero scrollbars, zero clipped text, and zero dead whitespace**.
+  - Stage inspection is directly addressable via query parameter or URL hash (`?stage=self|pool` or `#self`, `#pool`).
+- **Run History (9-Column Ledger)**: One row per recorded run (Date, Experiment, Tests, Src, Constrictor, Royale, Duel, Standard, Verdict). Stacks self-play and pool results in each mode column when both are present, labeled once per row in the Src column.
 - **Persistent Timing History**: Completed mode durations are appended to `mode_timings.json`.
 - **Total Run ETA**: Blends the active mode's live pace (once $\ge 20$ games have finished) with historical medians for upcoming modes to provide an accurate total job completion estimate.
 

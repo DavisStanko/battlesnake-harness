@@ -669,17 +669,14 @@ class TestDashboardSkip(unittest.TestCase):
         empty_data = {}
         rendered = render_html_with_state(DASHBOARD_HTML, empty_data)
 
-        # Stage rail chips should show QUEUED
-        self.assertIn('<span class="stage-seg-status matrix-status-queued" id="railStatus-depth">QUEUED</span>', rendered)
+        # Stage rail chips should show QUEUED for the two live stages
         self.assertIn('<span class="stage-seg-status matrix-status-queued" id="railStatus-self">QUEUED</span>', rendered)
         self.assertIn('<span class="stage-seg-status matrix-status-queued" id="railStatus-pool">QUEUED</span>', rendered)
+        self.assertNotIn('railStatus-depth', rendered)
+        self.assertNotIn('panel-depth', rendered)
 
-        # Stage 1 Depth benchmark placeholder rows
-        for mode in ("Constrictor 4P", "Royale 4P", "Duel 1v1", "Standard 4P"):
-            self.assertIn(f'>{mode}</td>', rendered)
-
-        # None of the stage tables should be hidden
-        for stg in ("depth", "matrix", "pool"):
+        # None of the remaining stage tables should be hidden
+        for stg in ("matrix", "pool"):
             self.assertNotIn(f'<div id="{stg}TableWrap" style="display: none;">', rendered)
             self.assertNotIn(f'<div id="{stg}EmptyWrap" style="display: block;', rendered)
 

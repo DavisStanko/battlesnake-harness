@@ -260,19 +260,6 @@ def calculate_eta(
         depth_spg = live_spp if live_spp is not None else budget_spp
         rem_depth_sec = rem_pos * depth_spg
         is_curr_stable = bool(completed_pos >= 2 and live_spp is not None)
-    elif depth_data is not None and run_type != "pool":
-        depth_info = depth_data
-        total_pos = depth_info.get("total_positions", 12) or 12
-        completed_pos = depth_info.get("completed_positions", 0) or 0
-        depth_finished = bool(
-            depth_info.get("passed") is not None
-            or (completed_pos >= total_pos and completed_pos > 0)
-            or depth_info.get("duration_sec")
-            or any_matrix_played
-            or (run_type == "self" and (current_played > 0 or any_matrix_running))
-        )
-        if not depth_finished:
-            rem_depth_sec = DEFAULT_DEPTH_DURATION
 
     # ── Stage 3: Self-Play Matrix Modes / Pool Modes in matrix_progress ──
     rem_matrix_sec = 0.0
@@ -1446,35 +1433,12 @@ def format_history_tests(run: dict) -> str:
     return '<span style="color: var(--pipeline-text-muted);">&mdash;</span>'
 
 
-def format_history_depth(run: dict) -> str:
-    d = run.get("depth_results") or run.get("depth_data")
-    if isinstance(d, dict):
-        ov = d.get("overall") if isinstance(d.get("overall"), dict) else d
-        delta_d = ov.get("delta_depth") if ov.get("delta_depth") is not None else ov.get("total_delta_depth")
-        nps_r = ov.get("nps_ratio")
-        if delta_d is not None or nps_r is not None:
-            d_num = float(delta_d or 0.0)
-            sign = "+" if d_num >= 0 else ""
-            d_str = f"{sign}{d_num:.2f}d"
-            if d_num > 0.05:
-                col = "var(--pipeline-green)"
-            elif d_num < -0.05:
-                col = "var(--pipeline-red)"
-            else:
-                col = "var(--pipeline-text-main)"
-            nps_num = float(nps_r if nps_r is not None else 1.0)
-            nps_str = f"{nps_num:.2f}x NPS"
-            return f'<div class="hist-depth-delta" style="color: {col}; font-weight: 600;">{d_str}</div><div class="hist-depth-nps">{nps_str}</div>'
-    return '<span style="color: var(--pipeline-text-muted);">&mdash;</span>'
-
-
 def render_history_row(run: dict, idx: int) -> str:
     entry_cls = "entry-even" if (idx % 2 == 0) else "entry-odd"
     date_html = format_history_date_stacked(run.get("timestamp"))
     raw_desc = run.get("experiment_desc") or run.get("description") or "Unspecified Experiment"
     exp_escaped = html.escape(str(raw_desc))
     tests_html = format_history_tests(run)
-    depth_html = format_history_depth(run)
     src_html = format_history_src_cell(run)
     const_html = get_history_mode_cell(run, "constrictor")
     royale_html = get_history_mode_cell(run, "royale")
@@ -1487,7 +1451,6 @@ def render_history_row(run: dict, idx: int) -> str:
           <td class="td-left">{date_html}</td>
           <td class="td-left cell-experiment"><span class="hist-exp-text" title="{exp_escaped}">{exp_escaped}</span></td>
           <td class="td-center">{tests_html}</td>
-          <td class="td-center">{depth_html}</td>
           <td class="td-center">{src_html}</td>
           <td class="td-right">{const_html}</td>
           <td class="td-right">{royale_html}</td>
@@ -1499,7 +1462,7 @@ def render_history_row(run: dict, idx: int) -> str:
 
 def render_history_rows(history_list: list) -> str:
     if not history_list:
-        return '<tr class="empty-row"><td colspan="10" class="empty-cell" style="text-align: center; color: var(--pipeline-text-muted); padding: 3rem;">No runs yet</td></tr>'
+        return '<tr class="empty-row"><td colspan="9" class="empty-cell" style="text-align: center; color: var(--pipeline-text-muted); padding: 3rem;">No runs yet</td></tr>'
     all_rev = list(reversed(history_list))
     return "\n".join(render_history_row(run, idx) for idx, run in enumerate(all_rev))
 
@@ -3388,19 +3351,6 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       font-size: var(--pipeline-font-body);
     }
 
-    .hist-depth-delta {
-      font-weight: 600;
-      line-height: 1.25;
-      white-space: nowrap;
-    }
-
-    .hist-depth-nps {
-      font-size: 0.72rem;
-      color: var(--pipeline-text-muted);
-      line-height: 1.25;
-      white-space: nowrap;
-    }
-
     .hist-src-line {
       font-size: 0.72rem;
       color: var(--pipeline-text-muted);
@@ -3690,8 +3640,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       overflow-y: auto;
     }
 
-    /* Cards 2–4: exactly 4 data rows — no scroll, no trailing gap */
-    #depthCard .stage-panel-body,
+    /* Cards: exactly 4 data rows — no scroll, no trailing gap */
     #matrixCard .stage-panel-body,
     #poolCard .stage-panel-body {
       height: 192px;
@@ -4181,17 +4130,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <span class="pipeline-title">⚡ Validation Pipeline</span>
     </div>
     <div class="stage-rail" id="stageRail">
-      <div class="stage-segment pending" id="railSegment-depth">
-        <span class="stage-seg-index">1</span>
-        <div class="stage-seg-info">
-          <span class="stage-seg-name">Depth Benchmark</span>
-          <span class="stage-seg-duration" id="railDuration-depth">--</span>
-        </div>
-        <span class="stage-seg-status matrix-status-queued" id="railStatus-depth">QUEUED</span>
-      </div>
-
       <div class="stage-segment pending" id="railSegment-pool">
-        <span class="stage-seg-index">2</span>
+        <span class="stage-seg-index">1</span>
         <div class="stage-seg-info">
           <span class="stage-seg-name">Zoo Pool Gate</span>
           <span class="stage-seg-duration" id="railDuration-pool">--</span>
@@ -4200,7 +4140,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       </div>
 
       <div class="stage-segment active pending" id="railSegment-self">
-        <span class="stage-seg-index">3</span>
+        <span class="stage-seg-index">2</span>
         <div class="stage-seg-info">
           <span class="stage-seg-name">Self-Play Matrix</span>
           <span class="stage-seg-duration" id="railDuration-self">--</span>
@@ -4211,55 +4151,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 
     <!-- Stage Detail Panel (Expanded below rail, Requirement 1) -->
     <div class="stage-detail-panel" id="stageDetailPanel">
-      <!-- 1. Depth Benchmark Detail -->
-      <div class="stage-panel-content" id="panel-depth" style="display: none;">
-        <div class="stage-panel" id="depthCard">
-          <div class="panel-header" id="depthPanelHeader">
-            <div class="panel-header-title">
-              <span class="panel-header-icon">📐</span>
-              <span>Fixed Search Depth Benchmark</span>
-            </div>
-          </div>
-
-          <!-- Compatibility values for unit tests -->
-          <div style="display: none;">
-            <span id="depthVarValue">0.0</span>
-            <span id="depthBaseValue">0.0</span>
-            <span id="depthNpsRatioValue">1.00x</span>
-            <span id="depthAgreeValue">100.0%</span>
-            <span id="depthVarMeta"></span>
-            <span id="depthNpsMeta"></span>
-            <button class="btn-toggle-expand" id="btnToggleDepth" onclick="toggleDepthTable()"></button>
-          </div>
-
-          <div class="stage-panel-body" id="depthTableContainer">
-            <div id="depthEmptyWrap" style="display: none; text-align: center; color: var(--pipeline-text-muted); padding: 2.5rem; font-size: 0.95rem;">No data.</div>
-            <div id="depthAbortedWrap" style="display: none; text-align: center; color: var(--pipeline-amber); padding: 2.5rem; font-size: 0.95rem; font-family: 'JetBrains Mono', monospace;"></div>
-            <div id="depthTableWrap">
-              <table class="data-table" id="depthModesTable">
-                <thead>
-                  <tr>
-                    <th class="th-left">Mode</th>
-                    <th class="th-right">Base Depth</th>
-                    <th class="th-right">Var Depth</th>
-                    <th class="th-right">Δ Depth</th>
-                    <th class="th-right">Base NPS</th>
-                    <th class="th-right">Var NPS</th>
-                    <th class="th-right">NPS Ratio</th>
-                    <th class="th-right">Agree %</th>
-                    <th class="th-right">Status</th>
-                  </tr>
-                </thead>
-                <tbody id="depthTableBody">
-                  <!-- Dynamically populated depth mode rows -->
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- 3. Zoo Pool Gate Detail -->
+      <!-- Zoo Pool Gate Detail -->
       <div class="stage-panel-content" id="panel-pool" style="display: none;">
         <div class="stage-panel" id="poolCard">
           <div class="panel-header" id="poolPanelHeader">
@@ -4363,7 +4255,6 @@ DASHBOARD_HTML = """<!DOCTYPE html>
             <th class="th-left" style="width: 7%;">Date</th>
             <th class="th-left" style="width: 21%;">Experiment</th>
             <th class="th-center" style="width: 5%;">Tests</th>
-            <th class="th-center" style="width: 7%;">Depth</th>
             <th class="th-center" style="width: 4%;">Src</th>
             <th class="th-right" style="width: 12%;">Constrictor</th>
             <th class="th-right" style="width: 12%;">Royale</th>
@@ -4374,7 +4265,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         </thead>
         <tbody id="historyTableBody">
           <tr class="empty-row">
-            <td colspan="10" class="empty-cell" style="text-align: center; color: var(--pipeline-text-muted); padding: 3rem;">No runs yet</td>
+            <td colspan="9" class="empty-cell" style="text-align: center; color: var(--pipeline-text-muted); padding: 3rem;">No runs yet</td>
           </tr>
         </tbody>
       </table>
@@ -5099,7 +4990,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   function selectStage(stageId) {
     userSelectedStage = true;
     activeStage = stageId;
-    ['depth', 'self', 'pool'].forEach(id => {
+    ['self', 'pool'].forEach(id => {
       const seg = document.getElementById(`railSegment-${id}`);
       const panel = document.getElementById(`panel-${id}`);
       if (seg) {
@@ -5115,7 +5006,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   function autoSelectStage(stageId) {
     if (userSelectedStage) return;
     activeStage = stageId;
-    ['depth', 'self', 'pool'].forEach(id => {
+    ['self', 'pool'].forEach(id => {
       const seg = document.getElementById(`railSegment-${id}`);
       const panel = document.getElementById(`panel-${id}`);
       if (seg) {
@@ -6162,26 +6053,6 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     return `<div class="hist-date-main">${escapeHtml(parts.date)}</div><div class="hist-date-time">${escapeHtml(parts.time)}</div>`;
   }
 
-  function formatHistoryDepth(run) {
-    const d = run.depth_results || run.depth_data;
-    if (d && typeof d === 'object') {
-      const ov = (d.overall && typeof d.overall === 'object') ? d.overall : d;
-      const deltaD = ov.delta_depth != null ? ov.delta_depth : ov.total_delta_depth;
-      const npsR = ov.nps_ratio;
-      if (deltaD != null || npsR != null) {
-        const dNum = Number(deltaD || 0.0);
-        const sign = dNum >= 0 ? '+' : '';
-        const dStr = `${sign}${dNum.toFixed(2)}d`;
-        let col = 'var(--pipeline-text-main)';
-        if (dNum > 0.05) col = 'var(--pipeline-green)';
-        else if (dNum < -0.05) col = 'var(--pipeline-red)';
-        const npsNum = Number(npsR != null ? npsR : 1.0);
-        const npsStr = `${npsNum.toFixed(2)}x NPS`;
-        return `<div class="hist-depth-delta" style="color: ${col}; font-weight: 600;">${dStr}</div><div class="hist-depth-nps">${npsStr}</div>`;
-      }
-    }
-    return '<span style="color: var(--pipeline-text-muted);">&mdash;</span>';
-  }
 
   function getRecordActiveSources(run) {
     const sources = [];
@@ -6427,7 +6298,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 
     if (historyList.length === 0) {
       setText(historyCount, '0 Runs');
-      setHTML(historyBody, '<tr class="empty-row"><td colspan="10" class="empty-cell" style="text-align: center; color: var(--pipeline-text-muted); padding: 3rem;">No runs yet</td></tr>');
+      setHTML(historyBody, '<tr class="empty-row"><td colspan="9" class="empty-cell" style="text-align: center; color: var(--pipeline-text-muted); padding: 3rem;">No runs yet</td></tr>');
       return;
     }
 
@@ -6442,7 +6313,6 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       const expDesc = escapeHtml(rawDesc);
       const dateHtml = formatHistoryDateStacked(run.timestamp);
       const testsHtml = formatHistoryTests(run);
-      const depthHtml = formatHistoryDepth(run);
       const srcHtml = formatHistorySrcCell(run);
       const constHtml = getHistoryModeCell(run, 'constrictor');
       const royaleHtml = getHistoryModeCell(run, 'royale');
@@ -6456,7 +6326,6 @@ DASHBOARD_HTML = """<!DOCTYPE html>
           <td class="td-left">${dateHtml}</td>
           <td class="td-left cell-experiment"><span class="hist-exp-text" title="${expDesc}">${expDesc}</span></td>
           <td class="td-center">${testsHtml}</td>
-          <td class="td-center">${depthHtml}</td>
           <td class="td-center">${srcHtml}</td>
           <td class="td-right">${constHtml}</td>
           <td class="td-right">${royaleHtml}</td>
@@ -6493,7 +6362,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         const urlParams = new URLSearchParams(window.location.search);
         currentHash = urlParams.get('stage') || (window.location.hash || '').replace('#', '');
       } catch (err) {}
-      if (['depth', 'self', 'pool'].includes(currentHash)) {
+      if (['self', 'pool'].includes(currentHash)) {
         selectStage(currentHash);
       }
       lastSeenRunType = runType;
@@ -6642,7 +6511,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     }
   }
 
-  ['depth', 'self', 'pool'].forEach(id => {
+  ['self', 'pool'].forEach(id => {
     const el = document.getElementById(`railSegment-${id}`);
     if (el) el.addEventListener('click', () => selectStage(id));
   });
@@ -6675,7 +6544,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   window.addEventListener('unload', stopUnifiedTimers);
 
   const initialHash = (window.location.hash || '').replace('#', '');
-  if (['depth', 'self', 'pool'].includes(initialHash)) {
+  if (['self', 'pool'].includes(initialHash)) {
     selectStage(initialHash);
   }
 
@@ -7403,22 +7272,12 @@ def render_html_with_state(template_html: str, data: Optional[Dict[str, Any]] = 
         pool_dur_str = "--"
 
     out = out.replace(
-        '<div class="stage-segment pending" id="railSegment-depth">\n        <span class="stage-seg-index">1</span>\n        <div class="stage-seg-info">\n          <span class="stage-seg-name">Depth Benchmark</span>\n          <span class="stage-seg-duration" id="railDuration-depth">--</span>\n        </div>\n        <span class="stage-seg-status matrix-status-queued" id="railStatus-depth">QUEUED</span>\n      </div>',
-        f'<div class="stage-segment {depth_status_clean}{depth_active}" id="railSegment-depth">\n        <span class="stage-seg-index">1</span>\n        <div class="stage-seg-info">\n          <span class="stage-seg-name">Depth Benchmark</span>\n          <span class="stage-seg-duration" id="railDuration-depth">{depth_dur_str}</span>\n        </div>\n        <span class="stage-seg-status matrix-status-{depth_status_clean}" id="railStatus-depth">{depth_status_text}</span>\n      </div>'
+        '<div class="stage-segment pending" id="railSegment-pool">\n        <span class="stage-seg-index">1</span>\n        <div class="stage-seg-info">\n          <span class="stage-seg-name">Zoo Pool Gate</span>\n          <span class="stage-seg-duration" id="railDuration-pool">--</span>\n        </div>\n        <span class="stage-seg-status matrix-status-queued" id="railStatus-pool">QUEUED</span>\n      </div>',
+        f'<div class="stage-segment {pool_rail_class}{pool_active}" id="railSegment-pool">\n        <span class="stage-seg-index">1</span>\n        <div class="stage-seg-info">\n          <span class="stage-seg-name">Zoo Pool Gate</span>\n          <span class="stage-seg-duration" id="railDuration-pool">{pool_dur_str}</span>\n        </div>\n        <span class="stage-seg-status matrix-status-{pool_rail_status.lower().replace(" ", "-")}" id="railStatus-pool">{pool_rail_status}</span>\n      </div>'
     )
     out = out.replace(
-        '<div class="stage-segment pending" id="railSegment-pool">\n        <span class="stage-seg-index">2</span>\n        <div class="stage-seg-info">\n          <span class="stage-seg-name">Zoo Pool Gate</span>\n          <span class="stage-seg-duration" id="railDuration-pool">--</span>\n        </div>\n        <span class="stage-seg-status matrix-status-queued" id="railStatus-pool">QUEUED</span>\n      </div>',
-        f'<div class="stage-segment {pool_rail_class}{pool_active}" id="railSegment-pool">\n        <span class="stage-seg-index">2</span>\n        <div class="stage-seg-info">\n          <span class="stage-seg-name">Zoo Pool Gate</span>\n          <span class="stage-seg-duration" id="railDuration-pool">{pool_dur_str}</span>\n        </div>\n        <span class="stage-seg-status matrix-status-{pool_rail_status.lower().replace(" ", "-")}" id="railStatus-pool">{pool_rail_status}</span>\n      </div>'
-    )
-    out = out.replace(
-        '<div class="stage-segment active pending" id="railSegment-self">\n        <span class="stage-seg-index">3</span>\n        <div class="stage-seg-info">\n          <span class="stage-seg-name">Self-Play Matrix</span>\n          <span class="stage-seg-duration" id="railDuration-self">--</span>\n        </div>\n        <span class="stage-seg-status matrix-status-queued" id="railStatus-self">QUEUED</span>\n      </div>',
-        f'<div class="stage-segment {matrix_rail_class}{matrix_active}" id="railSegment-self">\n        <span class="stage-seg-index">3</span>\n        <div class="stage-seg-info">\n          <span class="stage-seg-name">Self-Play Matrix</span>\n          <span class="stage-seg-duration" id="railDuration-self">{matrix_dur_str}</span>\n        </div>\n        <span class="stage-seg-status matrix-status-{matrix_rail_status.lower()}" id="railStatus-self">{matrix_rail_status}</span>\n      </div>'
-    )
-
-    depth_rows_html = render_depth_mode_summary_rows(depth_data, active_modes=active_modes)
-    out = out.replace(
-        '<!-- Dynamically populated depth mode rows -->',
-        depth_rows_html
+        '<div class="stage-segment active pending" id="railSegment-self">\n        <span class="stage-seg-index">2</span>\n        <div class="stage-seg-info">\n          <span class="stage-seg-name">Self-Play Matrix</span>\n          <span class="stage-seg-duration" id="railDuration-self">--</span>\n        </div>\n        <span class="stage-seg-status matrix-status-queued" id="railStatus-self">QUEUED</span>\n      </div>',
+        f'<div class="stage-segment {matrix_rail_class}{matrix_active}" id="railSegment-self">\n        <span class="stage-seg-index">2</span>\n        <div class="stage-seg-info">\n          <span class="stage-seg-name">Self-Play Matrix</span>\n          <span class="stage-seg-duration" id="railDuration-self">{matrix_dur_str}</span>\n        </div>\n        <span class="stage-seg-status matrix-status-{matrix_rail_status.lower()}" id="railStatus-self">{matrix_rail_status}</span>\n      </div>'
     )
 
     # Pre-render history table
@@ -7428,7 +7287,7 @@ def render_html_with_state(template_html: str, data: Optional[Dict[str, Any]] = 
         h_rows_html = render_history_rows(history_list)
 
         out = out.replace(
-            '<tr class="empty-row">\n            <td colspan="10" class="empty-cell" style="text-align: center; color: var(--pipeline-text-muted); padding: 3rem;">No runs yet</td>\n          </tr>',
+            '<tr class="empty-row">\n            <td colspan="9" class="empty-cell" style="text-align: center; color: var(--pipeline-text-muted); padding: 3rem;">No runs yet</td>\n          </tr>',
             h_rows_html
         )
         out = out.replace(
