@@ -3403,7 +3403,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 
     .stage-rail {
       display: grid;
-      grid-template-columns: repeat(3, 1fr);
+      grid-template-columns: repeat(2, 1fr);
       gap: 0.5rem;
       background: rgba(0, 0, 0, 0.45);
       border: 1px solid rgba(255, 255, 255, 0.08);
@@ -4242,12 +4242,11 @@ DASHBOARD_HTML = """<!DOCTYPE html>
           <col style="width: 7%;">
           <col style="width: 21%;">
           <col style="width: 5%;">
-          <col style="width: 7%;">
           <col style="width: 4%;">
-          <col style="width: 12%;">
-          <col style="width: 12%;">
+          <col style="width: 15%;">
+          <col style="width: 14%;">
           <col style="width: 11%;">
-          <col style="width: 12%;">
+          <col style="width: 14%;">
           <col style="width: 9%;">
         </colgroup>
         <thead>
@@ -4256,10 +4255,10 @@ DASHBOARD_HTML = """<!DOCTYPE html>
             <th class="th-left" style="width: 21%;">Experiment</th>
             <th class="th-center" style="width: 5%;">Tests</th>
             <th class="th-center" style="width: 4%;">Src</th>
-            <th class="th-right" style="width: 12%;">Constrictor</th>
-            <th class="th-right" style="width: 12%;">Royale</th>
+            <th class="th-right" style="width: 15%;">Constrictor</th>
+            <th class="th-right" style="width: 14%;">Royale</th>
             <th class="th-right" style="width: 11%;">Duel</th>
-            <th class="th-right" style="width: 12%;">Standard</th>
+            <th class="th-right" style="width: 14%;">Standard</th>
             <th class="th-right" style="width: 9%;">Verdict</th>
           </tr>
         </thead>
