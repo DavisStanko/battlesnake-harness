@@ -11,7 +11,7 @@ Statistically rigorous A/B testing harness and in-process simulation engine for 
 - **Official Rules Support**: Standard, Constrictor, Royale, and Wrapped game modes.
 - **Statistical Rigor**: Sequential testing with dynamic continuous early-stop cutoffs ($z = \pm 2.80$) and one-sided $95\%$ significance gates ($z \ge 1.645$) at the game cap.
 - **Target-Driven Acceptance**: Every run declares a target (IMPROVEMENT or PARITY) that determines which gates apply and what counts as acceptance. Self-play alone never accepts a change.
-- **External Snake Pool Gate**: Common-random-number paired evaluations against external community snake pools (e.g. community snakes via `snake-zoo`).
+- **External Snake Pool Gate**: Common-random-number paired evaluations against external community snake pools (e.g., community snakes via `snake-zoo`).
 - **Live Web Dashboard & Multi-Mode ETA**: Real-time browser dashboard with persistent per-mode timing history and blended total-run ETA estimation.
 - **Results Ledger & Run History**: Persistent CSV ledger of every experiment, plus the JSON run history that powers the dashboard.
 
@@ -87,7 +87,7 @@ python ab_dashboard.py --port 8888
 - **Standardized Chip Taxonomy**:
   - **Individual Rows & Overall Stage Rails**: Strictly `QUEUED` (neutral grey), `WORSE` (red), `BETTER` (green), and `EQUAL` (amber/yellow) across all individual test rows, mode rows, and stage rail cards.
   - **Header Status Badge**: Displays the overall run status: `IDLE`, `RUNNING`, `WORSE`, `BETTER`, or `EQUAL` alongside the target chip (`🎯 PARITY`, `🎯 IMPROVEMENT`, etc.).
-  - **Run History Verdict**: Text is strictly `KEPT` or `REVERTED`, color-coded to reflect outcome quality: green for improvement (`BETTER`), yellow for parity (`EQUAL`, e.g. equal but reverted), and red for regression (`WORSE`).
+  - **Run History Verdict**: Text is strictly `KEPT` or `REVERTED`, color-coded to reflect outcome quality: green for improvement (`BETTER`), yellow for parity (`EQUAL`, e.g., equal but reverted), and red for regression (`WORSE`).
 - **Normalized Stage Card Sizing**:
   - Cards 1 (Zoo Pool Gate) and 2 (Self-Play Matrix) are locked to an identical normalized fixed height (275px panel, 220px body with `overflow-y: hidden`). Each fits all 4 standardized mode rows with **zero scrollbars, zero clipped text, and zero dead whitespace**.
   - Stage inspection is directly addressable via query parameter or URL hash (`?stage=self|pool` or `#self`, `#pool`).
