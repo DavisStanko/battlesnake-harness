@@ -1978,9 +1978,13 @@ def _run_single_mode_simulation(
     pool: Optional[mp.pool.Pool] = None,
     suite_start_time: Optional[float] = None,
     pool_games: int = DEFAULT_POOL_GAMES,
+    improvement_already_confirmed: bool = False,
 ) -> Dict[str, Any]:
     if not target:
         raise ValueError("Missing mandatory parameter: 'target'")
+    # Once any prior mode has proven an improvement, this mode only needs to
+    # avoid regression; use the binary PARITY seal from here on.
+    seal_target = "PARITY" if target.upper() == "IMPROVEMENT" and improvement_already_confirmed else target
     if results_dir is None:
         results_dir = PROJECT_ROOT / "ab_results"
     results_dir.mkdir(parents=True, exist_ok=True)
@@ -2210,7 +2214,7 @@ def _run_single_mode_simulation(
                         var_d = snakes_stats[STRATEGY_VARIANT]["draws"]
                         is_sealed, sealed_decision, seal_reason, seal_bounds = check_verdict_seal(
                             num_snakes=2,
-                            target=target,
+                            target=seal_target,
                             total_played=total_played,
                             target_games=max_games,
                             wins=var_w,
@@ -2221,7 +2225,7 @@ def _run_single_mode_simulation(
                         pts_list = [r["var_placement_pts"] for r in rows if r.get("var_placement_pts") is not None]
                         is_sealed, sealed_decision, seal_reason, seal_bounds = check_verdict_seal(
                             num_snakes=4,
-                            target=target,
+                            target=seal_target,
                             total_played=total_played,
                             target_games=max_games,
                             cand_points=pts_list,
@@ -2808,6 +2812,13 @@ def run_ab_test_engine(
         save_checkpoint(results_dir, checkpoint_data)
         print("  [✓] Stage 1 External Pool Gate passed (no regression vs zoo snakes).\n")
 
+    # If Stage 1 already proved an improvement, later modes only need to avoid
+    # regression and can use the binary PARITY early-exit logic.
+    improvement_confirmed = bool(
+        target == "IMPROVEMENT"
+        and any(m.get("decision") == "KEEP" for m in pool_stage_res.get("pool_data", []))
+    )
+
     # ── Stage 2: Self-Play Matrix (Proving Ground & Acceptor) ──
     stage_header = "[2/2]"
     print(f"{stage_header} Executing {matrix_title}...")
@@ -2900,6 +2911,7 @@ def run_ab_test_engine(
                     pool=shared_pool,
                     suite_start_time=t_suite_start,
                     pool_games=pool_games,
+                    improvement_already_confirmed=improvement_confirmed,
                 )
 
                 # Record this mode as completed in checkpoint
@@ -2910,6 +2922,8 @@ def run_ab_test_engine(
                 save_checkpoint(results_dir, checkpoint_data)
 
             matrix_results.append(res)
+            if target == "IMPROVEMENT" and res.get("decision") == "KEEP":
+                improvement_confirmed = True
             total_games_all += res["total_played"]
             from ab_dashboard import append_mode_timing
             append_mode_timing(
@@ -3081,12 +3095,16 @@ def execute_pool_evaluation_round(
     all_mode_stats = []
     all_games = []
     unrun_modes: List[Dict[str, Any]] = []
+    improvement_confirmed = False
 
     for idx, m_spec in enumerate(active_matrix):
         m_mode = m_spec["mode"]
         m_name = m_spec["name"]
         num_snakes = m_spec["num_snakes"]
         base_seed = seed_offset + idx * 10_000
+        # Once any prior mode has proven an improvement, the remaining modes only
+        # need to avoid regression; use the binary PARITY seal from here on.
+        effective_target = "PARITY" if target.upper() == "IMPROVEMENT" and improvement_confirmed else target
 
         print(f"\n>>> Running {round_label} - Mode: {m_name} ({pool_games} paired games)...")
         print("-" * 80)
@@ -3148,7 +3166,7 @@ def execute_pool_evaluation_round(
                     num_snakes=num_snakes,
                     diffs=diffs_for_seal,
                     target_games=pool_games,
-                    target=target,
+                    target=effective_target,
                 )
                 if is_sealed:
                     sealed_decision = sealed_dec
@@ -3285,6 +3303,9 @@ def execute_pool_evaluation_round(
         if sealed_decision is not None:
             decision = sealed_decision
             decision_desc = "Verdict sealed early"
+
+        if target.upper() == "IMPROVEMENT" and decision == "KEEP":
+            improvement_confirmed = True
 
         t_mode_elapsed = time.perf_counter() - t_mode_start
         try:

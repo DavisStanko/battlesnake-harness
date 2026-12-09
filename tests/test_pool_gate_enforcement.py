@@ -248,6 +248,104 @@ class TestPoolGateEnforcement(unittest.TestCase):
     @patch("ab_test.ensure_dashboard_running")
     @patch("ab_test.print_matrix_summary")
     @patch("ab_test.run_pool_stage")
+    def test_improvement_confirmed_switches_remaining_modes_to_parity_seal(
+        self, mock_pool_stage, mock_summary, mock_dash_fn
+    ):
+        """After any mode confirms KEEP, later modes use the binary not-worse seal."""
+        mock_dash = MagicMock()
+        mock_dash_fn.return_value = mock_dash
+
+        def pool_result(pool_decision):
+            return {
+                "success": True,
+                "decision": pool_decision,
+                "stop_type": "POOL_COMPLETE",
+                "stop_reason": "Passed pool gate.",
+                "pool_data": [
+                    {
+                        "mode": "standard",
+                        "games": 50,
+                        "delta": 0.0,
+                        "z_score": 0.0,
+                        "decision": pool_decision,
+                    }
+                ],
+                "all_games": [],
+                "opponents": [],
+                "replicated": False,
+            }
+
+        def make_result(mode, decision):
+            return {
+                "mode": mode,
+                "name": mode.upper(),
+                "num_snakes": 2 if mode == "duel" else 4,
+                "target_share": 50.0 if mode == "duel" else 25.0,
+                "total_played": 50,
+                "var_win_share": 55.0,
+                "var_avg_depth": 5.0,
+                "base_avg_depth": 5.0,
+                "z_score": 1.7 if decision == "KEEP" else 0.0,
+                "se_pct": 3.0,
+                "results": {
+                    STRATEGY_BASELINE: {"wins": 20, "losses": 25, "draws": 5},
+                    STRATEGY_VARIANT: {"wins": 25, "losses": 20, "draws": 5},
+                },
+                "snakes_stats": {},
+                "stop_type": "SEALED_" + decision,
+                "stop_reason": "sealed",
+                "passed": decision != "REVERT",
+                "decision": decision,
+                "duration_sec": 1.0,
+                "csv_path": "fake.csv",
+            }
+
+        # Case 1: pool has no KEEP; first self-play mode establishes it, so the
+        # second self-play mode must switch to the binary seal.
+        mock_pool_stage.return_value = pool_result("PARITY")
+        calls = []
+
+        def fake_run(**kwargs):
+            calls.append(kwargs.get("improvement_already_confirmed"))
+            return make_result(kwargs["mode"], "KEEP" if len(calls) == 1 else "PARITY")
+
+        with patch("ab_test.PROJECT_ROOT", self.temp_dir):
+            with patch("ab_test._run_single_mode_simulation", side_effect=fake_run):
+                run_ab_test_engine(
+                    desc="Eval improvement candidate",
+                    modes="duel,standard",
+                    target="IMPROVEMENT",
+                    skip_smoke=True,
+                )
+
+        self.assertEqual(len(calls), 2)
+        self.assertFalse(calls[0])
+        self.assertTrue(calls[1])
+
+        # Case 2: a pool KEEP already satisfies the improvement requirement, so
+        # even the first self-play mode switches to the binary seal.
+        mock_pool_stage.return_value = pool_result("KEEP")
+        calls.clear()
+
+        def fake_run_2(**kwargs):
+            calls.append(kwargs.get("improvement_already_confirmed"))
+            return make_result(kwargs["mode"], "PARITY")
+
+        with patch("ab_test.PROJECT_ROOT", self.temp_dir):
+            with patch("ab_test._run_single_mode_simulation", side_effect=fake_run_2):
+                run_ab_test_engine(
+                    desc="Eval improvement candidate",
+                    modes="duel,standard",
+                    target="IMPROVEMENT",
+                    skip_smoke=True,
+                )
+
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(all(calls))
+
+    @patch("ab_test.ensure_dashboard_running")
+    @patch("ab_test.print_matrix_summary")
+    @patch("ab_test.run_pool_stage")
     def test_rule3_parity_run_runs_pool_unconditionally(
         self, mock_pool_stage, mock_summary, mock_dash_fn
     ):
@@ -444,6 +542,64 @@ class TestPoolGateEnforcement(unittest.TestCase):
             self.assertTrue(stat["verdict_sealed"])
             self.assertLess(stat["games"], 10)
         self.assertEqual(len(all_games), sum(stat["games"] for stat in mode_stats))
+
+    def test_pool_round_switches_later_modes_to_parity_seal_after_keep(self):
+        """Once one pool mode confirms KEEP, the remaining pool modes use the binary seal."""
+        active_matrix = [
+            {"mode": "duel", "name": "Duel 1v1", "num_snakes": 2, "target_share": 50.0},
+            {"mode": "standard", "name": "Standard 4P", "num_snakes": 4, "target_share": 25.0},
+        ]
+        pool_snakes = [{"slug": "bot_a", "url": "http://127.0.0.1:8000"}]
+
+        def mock_worker_run(task):
+            g, seed, mode, opps = task
+            if mode == "duel":
+                cand_score = 0.0 if g == 9 else 1.0
+                base_score = 1.0 if g == 9 else 0.0
+                return {
+                    "game_num": g,
+                    "seed": seed,
+                    "mode": mode,
+                    "opponents": [o["slug"] for o in opps],
+                    "cand": {"won": cand_score > 0, "score": cand_score, "turns": 20},
+                    "base": {"won": base_score > 0, "score": base_score, "turns": 20},
+                    "diff": cand_score - base_score,
+                }
+            return {
+                "game_num": g,
+                "seed": seed,
+                "mode": mode,
+                "opponents": [o["slug"] for o in opps],
+                "cand": {"won": False, "score": 0.25, "turns": 30, "placement_pts": 2.0},
+                "base": {"won": False, "score": 0.25, "turns": 30, "placement_pts": 0.0},
+                "diff": 0.0,
+            }
+
+        calls = []
+        original = ab_test.check_pool_verdict_seal
+
+        def spy(*args, **kwargs):
+            calls.append(kwargs.get("target"))
+            return original(*args, **kwargs)
+
+        with patch("ab_test._pool_worker_init"), patch("ab_test._pool_worker_run", side_effect=mock_worker_run), patch(
+            "ab_test.check_pool_verdict_seal", side_effect=spy
+        ):
+            mode_stats, _, _, _ = execute_pool_evaluation_round(
+                pool_snakes=pool_snakes,
+                active_matrix=active_matrix,
+                variant_module="strategies.strategy_variant",
+                baseline_module="strategies.strategy_baseline",
+                pool_games=10,
+                threads=1,
+                seed_offset=1000,
+                target="IMPROVEMENT",
+            )
+
+        self.assertEqual(mode_stats[0]["decision"], "KEEP")
+        self.assertIn("IMPROVEMENT", calls)
+        self.assertIn("PARITY", calls)
+        self.assertEqual(calls[-1], "PARITY")
 
     @patch("ab_test.requests.get")
     @patch("ab_test.zoo_adapter.register_pool")
