@@ -41,6 +41,15 @@ python ab_test.py --desc "Starter variant improvement test" --target IMPROVEMENT
 
 **Stage 2 — Self-Play Matrix.** Variant against baseline clones, up to 200 games per mode ($p_0 = 25\%$ win share in 4P, $50\%$ in Duel; 4P modes judged on placement points). Outcomes are per mode: KEEP, PARITY, or REVERT. Sequential evaluation starts at 30 games and runs after every game: dynamic early-stop thresholds correspond to $z = \pm 2.80$ (nominal anchors $60\%/40\%$ in 1v1, $35\%/18\%$ in 4P). At the 200-game cap, KEEP requires win share at or above the keep threshold with $z \ge 1.645$ (in 4P the variant must also have positive placement-point delta), $z \le -1.645$ is REVERT, and anything between is PARITY. A REVERT in any mode rejects the run outright. Self-play alone never accepts a change; PARITY and IMPROVEMENT targets require pool-gate confirmation (`AGENTS.md` §3).
 
+### Verdict Sealing (Early Exit)
+
+Both stages stop simulating a mode as soon as the remaining games cannot change what the target cares about:
+
+- **IMPROVEMENT**: stop when the full per-mode verdict (`KEEP`, `REVERT`, or `PARITY`) is locked for every possible completion of the remaining games.
+- **PARITY**: stop when the binary outcome is locked — the mode is either guaranteed `REVERT` (worse), or guaranteed not-worse (`KEEP` or `PARITY`). A mode that can still finish equal or better, but cannot regress, stops early.
+
+Verdicts are checked after every completed game. The final three games are enumerated exactly; earlier games use conservative paired-$z$ bounds. When a pool mode seals, the dashboard shows `N / M (sealed)` instead of waiting for the full sample budget.
+
 ## Targets & Acceptance
 
 | Target | Acceptance requires |

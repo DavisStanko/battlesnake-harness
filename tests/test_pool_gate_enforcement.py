@@ -354,8 +354,11 @@ class TestPoolGateEnforcement(unittest.TestCase):
         self.assertEqual(len(mode_stats), 1)
         self.assertEqual(mode_stats[0]["mode"], "duel")
         self.assertEqual(mode_stats[0]["decision"], "REVERT")
-        self.assertEqual(mode_stats[0]["games"], 10)
-        self.assertEqual(len(all_games), 10)
+        # With two ties then losses the remaining game cannot erase the REVERT,
+        # so the verdict seals at game 9 and the 10th game is skipped.
+        self.assertEqual(mode_stats[0]["games"], 9)
+        self.assertTrue(mode_stats[0]["verdict_sealed"])
+        self.assertEqual(len(all_games), 9)
 
         # Unrun modes recorded
         self.assertEqual(len(unrun_modes), 2)
@@ -389,7 +392,7 @@ class TestPoolGateEnforcement(unittest.TestCase):
         self.assertEqual(len(rep_unrun), 2)
 
     def test_execute_pool_evaluation_round_no_revert_runs_all_modes(self):
-        """A round with no reverts runs every mode and returns results identical to today (empty unrun_modes)."""
+        """A round with no reverts runs every mode; sealed parity modes may stop before the full budget."""
         active_matrix = [
             {"mode": "duel", "name": "Duel 1v1", "num_snakes": 2, "target_share": 50.0},
             {"mode": "standard", "name": "Standard 4P", "num_snakes": 4, "target_share": 25.0},
@@ -430,14 +433,17 @@ class TestPoolGateEnforcement(unittest.TestCase):
                 seed_offset=1000,
             )
 
-        # Runs all modes
+        # Runs all modes, but each parity verdict seals before the full budget.
         self.assertEqual(len(mode_stats), 2)
         self.assertEqual(mode_stats[0]["mode"], "duel")
         self.assertEqual(mode_stats[1]["mode"], "standard")
         self.assertEqual(mode_stats[0]["decision"], "PARITY")
         self.assertEqual(mode_stats[1]["decision"], "PARITY")
         self.assertEqual(unrun_modes, [])
-        self.assertEqual(len(all_games), 20)
+        for stat in mode_stats:
+            self.assertTrue(stat["verdict_sealed"])
+            self.assertLess(stat["games"], 10)
+        self.assertEqual(len(all_games), sum(stat["games"] for stat in mode_stats))
 
     @patch("ab_test.requests.get")
     @patch("ab_test.zoo_adapter.register_pool")
@@ -565,7 +571,8 @@ class TestPoolGateEnforcement(unittest.TestCase):
         self.assertEqual(len(res["pool_data"]), 2)
         for pm in res["pool_data"]:
             self.assertNotEqual(pm["decision"], "NOT_RUN")
-            self.assertEqual(pm["games"], 10)
+            self.assertTrue(pm["verdict_sealed"])
+            self.assertLess(pm["games"], 10)
 
 
 if __name__ == "__main__":
