@@ -185,7 +185,7 @@ def get_statistical_thresholds(total_played: int, num_snakes: int, z_crit: float
 
 
 def self_play_delta_pct(win_share: float, target_share: float, num_snakes: int) -> float:
-    """Self-play delta for display/ledger purposes.
+    """Self-play delta for display purposes.
 
     Duels have a single baseline opponent, so the head-to-head delta is
     candidate win share minus baseline win share (which is 100 - candidate).
@@ -2593,7 +2593,6 @@ def run_ab_test_engine(
             overall_stop_reason = pool_stage_res.get("stop_reason", "External pool gate confirmed regression.")
             total_wall_sec = time.perf_counter() - t_wall_start
 
-
             if dash_client is not None:
                 dash_client.set_finished(
                     overall_stop_type,
@@ -2604,17 +2603,6 @@ def run_ab_test_engine(
                     pool_modes=pool_mode_stats,
                     opponents=pool_stage_res.get("opponents", []),
                 )
-            pool_deltas = []
-            for m in pool_mode_stats:
-                if m.get("decision") in ("NOT_RUN", "NOT RUN"):
-                    d = f"{m['mode']}: NOT_RUN"
-                else:
-                    d = f"{m['mode']}: {m['delta']:+.1f}% (z={m['z_score']:+.2f}"
-                    if m.get("cand_mean_pts") is not None and m.get("base_mean_pts") is not None:
-                        d += f", pts {m['cand_mean_pts']:.2f}/{m['base_mean_pts']:.2f}"
-                    d += ")"
-                pool_deltas.append(d)
-            pool_delta_per_mode = ", ".join(pool_deltas)
             print_matrix_summary(
                 matrix_results=[],
                 overall_recommendation=overall_recommendation,
@@ -2813,8 +2801,7 @@ def run_ab_test_engine(
         if is_partial_matrix:
             overall_stop_reason += f" [Note: Isolated mode test on {mode_names}]"
 
-
-        dash_client.set_finished(overall_stop_type, overall_stop_reason, overall_recommendation, "", duration_sec=total_wall_sec)
+        dash_client.set_finished(overall_stop_type, overall_stop_reason, overall_recommendation, matrix_results[-1].get("csv_path", "") if matrix_results else "", duration_sec=total_wall_sec)
         time.sleep(0.3)
 
         print_matrix_summary(
@@ -2827,17 +2814,6 @@ def run_ab_test_engine(
         )
 
         clear_checkpoint(results_dir)
-
-        self_play_deltas = []
-        for r in matrix_results:
-            mode_delta = self_play_delta_pct(r["var_win_share"], r["target_share"], r.get("num_snakes", 2))
-            d = f"{r['mode']}: {mode_delta:+.1f}%"
-            if r.get("num_snakes") == 4 and r.get("cand_mean_pts") is not None and r.get("base_mean_pts") is not None:
-                d += f" (pts {r['cand_mean_pts']:.2f}/{r['base_mean_pts']:.2f})"
-            if r.get("verdict_sealed"):
-                s_int = r.get("seal_interval", [0.0, 0.0])
-                d += f" [sealed {r['decision']} @ {r['total_played']}g, z in [{s_int[0]:+.2f}, {s_int[1]:+.2f}]]"
-            self_play_deltas.append(d)
         return
 
     elif skipped_modes and not keep_modes and not parity_modes:
@@ -2847,30 +2823,12 @@ def run_ab_test_engine(
         if is_partial_matrix:
             overall_stop_reason += f" [Note: Isolated mode test on {mode_names}]"
 
-        dash_client.set_finished(overall_stop_type, overall_stop_reason, overall_recommendation, "", duration_sec=total_wall_sec)
+        dash_client.set_finished(overall_stop_type, overall_stop_reason, overall_recommendation, matrix_results[-1].get("csv_path", "") if matrix_results else "", duration_sec=total_wall_sec)
         clear_checkpoint(results_dir)
         return
 
     # ── Stage 2 Self-Play Completion: Acceptance / Verdict Evaluation ──
-    self_play_deltas = []
-    for r in matrix_results:
-        mode_delta = self_play_delta_pct(r["var_win_share"], r["target_share"], r.get("num_snakes", 2))
-        d = f"{r['mode']}: {mode_delta:+.1f}%"
-        if r.get("num_snakes") == 4 and r.get("cand_mean_pts") is not None and r.get("base_mean_pts") is not None:
-            d += f" (pts {r['cand_mean_pts']:.2f}/{r['base_mean_pts']:.2f})"
-        if r.get("verdict_sealed"):
-            s_int = r.get("seal_interval", [0.0, 0.0])
-            d += f" [sealed {r['decision']} @ {r['total_played']}g, z in [{s_int[0]:+.2f}, {s_int[1]:+.2f}]]"
-        self_play_deltas.append(d)
-
     pool_mode_stats = (pool_stage_res.get("pool_data") if pool_stage_res else None) or checkpoint_data.get("pool_data") or []
-    pool_deltas = []
-    for m in pool_mode_stats:
-        d = f"{m['mode']}: {m['delta']:+.1f}% (z={m['z_score']:+.2f}"
-        if m.get("cand_mean_pts") is not None and m.get("base_mean_pts") is not None:
-            d += f", pts {m['cand_mean_pts']:.2f}/{m['base_mean_pts']:.2f}"
-        d += ")"
-        pool_deltas.append(d)
 
     if target == "IMPROVEMENT":
         if keep_modes:
@@ -2889,13 +2847,12 @@ def run_ab_test_engine(
     if is_partial_matrix:
         overall_stop_reason += f" [Note: Isolated mode test on {mode_names}]"
 
-
     if dash_client is not None:
         dash_client.set_finished(
             overall_stop_type,
             overall_stop_reason,
             overall_recommendation,
-            "",
+            matrix_results[-1].get("csv_path", "") if matrix_results else "",
             duration_sec=total_wall_sec,
             pool_modes=pool_mode_stats,
             opponents=pool_stage_res.get("opponents", []) if pool_stage_res else [],
@@ -2912,7 +2869,6 @@ def run_ab_test_engine(
     )
 
     clear_checkpoint(results_dir)
-
     return
 
 
@@ -3530,20 +3486,7 @@ def run_pool_benchmark(
     print(f"  Overall Decision: {overall_decision}")
     print(f"  Reason:           {overall_reason}")
     print(f"  Total Wall Time:  {total_wall_sec:.1f}s")
-
-    pool_deltas = []
-    for m in all_mode_stats:
-        if m.get("decision") in ("NOT_RUN", "NOT RUN"):
-            d = f"{m['mode']}: NOT_RUN"
-        else:
-            d = f"{m['mode']}: {m['delta']:+.1f}% (z={m['z_score']:+.2f}"
-            if m.get("cand_mean_pts") is not None and m.get("base_mean_pts") is not None:
-                d += f", pts {m['cand_mean_pts']:.2f}/{m['base_mean_pts']:.2f}"
-            d += ")"
-        pool_deltas.append(d)
-    pool_delta_per_mode = ", ".join(pool_deltas)
     print("=" * 80 + "\n")
-
 
     if dash_client is not None:
         dash_client.set_finished(

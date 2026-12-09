@@ -46,7 +46,7 @@ class TestPoolGateEnforcement(unittest.TestCase):
     def test_parity_fails_loudly_if_pool_cannot_run(
         self, mock_summary, mock_dash_fn
     ):
-        """A PARITY target must fail loudly in Stage 3 if pool config is missing, writing no completed history."""
+        """A PARITY target must fail loudly in Stage 3 if pool config is missing, reporting no completed run."""
         mock_dash = MagicMock()
         mock_dash_fn.return_value = mock_dash
 
@@ -61,6 +61,9 @@ class TestPoolGateEnforcement(unittest.TestCase):
                         skip_smoke=True,
                     )
                 self.assertIn("External pool gate required", str(ctx.exception))
+
+        mock_dash.set_finished.assert_called_once()
+        self.assertEqual(mock_dash.set_finished.call_args.kwargs["stop_type"], "FAILED")
 
     @patch("ab_test.ensure_dashboard_running")
     @patch("ab_test.print_matrix_summary")
@@ -95,7 +98,7 @@ class TestPoolGateEnforcement(unittest.TestCase):
         mock_pool_stage.assert_called_once()
         mock_sim.assert_not_called()
 
-        mock_dash.set_finished.assert_called()
+        mock_dash.set_finished.assert_called_once()
         args = mock_dash.set_finished.call_args.args
         self.assertEqual(args[2], "REVERT")
         self.assertEqual(args[0], "POOL_FAILED")
@@ -106,7 +109,7 @@ class TestPoolGateEnforcement(unittest.TestCase):
     def test_parity_pool_pass_proceeds_to_self_play_and_records_pool_data(
         self, mock_pool_stage, mock_summary, mock_dash_fn
     ):
-        """A PARITY target whose pool passes proceeds to self-play, producing final history with both pool and matrix data."""
+        """A PARITY target whose pool passes proceeds to self-play, producing final results with both pool and matrix data."""
         mock_dash = MagicMock()
         mock_dash_fn.return_value = mock_dash
 
@@ -156,8 +159,10 @@ class TestPoolGateEnforcement(unittest.TestCase):
 
         mock_pool_stage.assert_called_once()
 
-        mock_dash.set_finished.assert_called()
+        mock_dash.set_finished.assert_called_once()
         args = mock_dash.set_finished.call_args.args
+        kwargs = mock_dash.set_finished.call_args.kwargs
+        self.assertTrue(kwargs.get("pool_modes"))
         self.assertEqual(args[0], "MATRIX_COMPLETE")
         self.assertEqual(args[2], "PARITY")
 
@@ -219,6 +224,7 @@ class TestPoolGateEnforcement(unittest.TestCase):
         args = mock_dash.set_finished.call_args.args
         self.assertEqual(args[2], "REVERT")
         self.assertEqual(args[0], "MATRIX_PARITY_FAILED_TARGET")
+        mock_dash.reset_mock()
 
         # Case 2: At least 1 mode KEEP -> KEEP
         keep_result = dict(parity_result)
@@ -291,7 +297,7 @@ class TestPoolGateEnforcement(unittest.TestCase):
 
         mock_pool_stage.assert_called_once()
 
-        mock_dash.set_finished.assert_called()
+        mock_dash.set_finished.assert_called_once()
         args = mock_dash.set_finished.call_args.args
         self.assertEqual(args[0], "MATRIX_COMPLETE")
         self.assertEqual(args[2], "PARITY")

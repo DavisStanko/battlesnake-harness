@@ -43,9 +43,6 @@ if str(REPO_ROOT) not in sys.path:
 # 500 ms, the arena move limit.
 DEFAULT_TIME_MS = 500
 
-_HISTORY_CACHE: Optional[list] = None
-_HISTORY_MTIME: float = 0.0
-
 MODE_TIMINGS_FILE = Path(__file__).resolve().parent / "mode_timings.json"
 _MODE_TIMINGS_CACHE: Optional[list] = None
 _MODE_TIMINGS_MTIME: float = 0.0
@@ -408,8 +405,6 @@ def calculate_eta(
             "self": round(rem_matrix_sec, 1),
         },
     }
-
-
 
 def calculate_rate_gpm(played: int, elapsed_seconds: float) -> float:
     """Calculate games per minute from played games and elapsed seconds."""
@@ -1007,6 +1002,17 @@ def calculate_suite_progress(
     return (total_completed, total_planned, pct)
 
 
+def self_play_delta_pct(win_share: float, target_share: float, num_snakes: int) -> float:
+    """Self-play delta for display.
+
+    Duels compare candidate win share against the single baseline opponent, so
+    the delta is the full head-to-head gap. 4-player modes keep excess-over-parity.
+    """
+    if num_snakes == 2:
+        return win_share - (100.0 - win_share)
+    return win_share - target_share
+
+
 MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
 
@@ -1090,50 +1096,6 @@ def record_has_pool_games(run: dict) -> bool:
     return False
 
 
-def derive_history_verdict(run: dict) -> Tuple[str, str]:
-    """
-    Derives (verdict_text, chip_class) for a run history entry.
-    Verdict is strictly 'KEPT' or 'REVERTED'.
-    Color class is 'better' (green), 'equal' (yellow), or 'worse' (red).
-    """
-    v_raw = str(run.get("verdict") or "").upper().strip()
-    outcome_raw = str(run.get("outcome") or "").upper().strip()
-    rec = str(run.get("recommendation") or run.get("stop_type") or "").upper().strip()
-
-    # Determine verdict text: strictly KEPT or REVERTED
-    if v_raw in ("KEPT", "KEEP") or (not v_raw and rec == "KEEP"):
-        verdict = "KEPT"
-    else:
-        verdict = "REVERTED"
-
-    # Determine color class: better (green), equal (yellow), worse (red)
-    if outcome_raw in ("BETTER", "KEEP") or (not outcome_raw and rec == "KEEP"):
-        chip_cls = "better"
-    elif outcome_raw in ("EQUAL", "PARITY") or (not outcome_raw and rec == "PARITY"):
-        chip_cls = "equal"
-    else:
-        chip_cls = "worse"
-
-    return verdict, chip_cls
-
-
-def format_history_date_stacked(raw: Any) -> str:
-    if not raw or raw == "-":
-        return '<span style="color: var(--pipeline-text-muted);">&mdash;</span>'
-    s = str(raw).strip()
-    m = re.match(r"^(\d{4})-(\d{1,2})-(\d{1,2})[ T](\d{1,2}:\d{2})(?::\d{2})?", s)
-    if not m:
-        return f'<div class="hist-date-main">{html.escape(s)}</div>'
-    try:
-        month_idx = int(m.group(2)) - 1
-        month_str = MONTH_NAMES[month_idx] if 0 <= month_idx < 12 else m.group(2)
-        day = int(m.group(3))
-        time_part = m.group(4)
-        return f'<div class="hist-date-main">{month_str} {day}</div><div class="hist-date-time">{time_part}</div>'
-    except (ValueError, IndexError):
-        return f'<div class="hist-date-main">{html.escape(s)}</div>'
-
-
 def get_record_active_sources(run: dict) -> List[str]:
     sources = []
     if record_has_matrix_games(run):
@@ -1141,13 +1103,6 @@ def get_record_active_sources(run: dict) -> List[str]:
     if record_has_pool_games(run):
         sources.append("POOL")
     return sources
-
-
-def format_history_src_cell(run: dict) -> str:
-    sources = get_record_active_sources(run)
-    if not sources:
-        return '<span style="color: var(--pipeline-text-muted);">&mdash;</span>'
-    return "".join(f'<div class="hist-src-line">{s}</div>' for s in sources)
 
 
 def format_mode_stat_line(
@@ -1196,17 +1151,6 @@ def format_mode_stat_line(
         return f'<div class="hist-mode-line">{pts_lead}</div>'
 
     return '<div class="hist-mode-line"><span style="color: var(--pipeline-text-muted);">&mdash;</span></div>'
-
-
-def self_play_delta_pct(win_share: float, target_share: float, num_snakes: int) -> float:
-    """Self-play delta for display.
-
-    Duels compare candidate win share against the single baseline opponent, so
-    the delta is the full head-to-head gap. 4-player modes keep excess-over-parity.
-    """
-    if num_snakes == 2:
-        return win_share - (100.0 - win_share)
-    return win_share - target_share
 
 
 def get_history_matrix_mode(run: dict, mode_key: str) -> Optional[Tuple[float, float, Optional[float], Optional[float], Optional[float]]]:
@@ -1322,27 +1266,6 @@ def get_history_mode_cell(run: dict, mode_key: str) -> str:
     if not lines:
         return '<span style="color: var(--pipeline-text-muted);">&mdash;</span>'
     return "".join(lines)
-
-
-def format_history_tests(run: dict) -> str:
-    rec = str(run.get("recommendation") or "").upper()
-    u = run.get("unit_tests") or run.get("unit_tests_data")
-    if isinstance(u, dict):
-        p = u.get("passed")
-        t = u.get("total")
-        st = str(u.get("status") or "").upper()
-        if p is not None and t is not None:
-            col = "var(--pipeline-green)" if (p == t and st != "FAILED") else "var(--pipeline-red)"
-            return f'<span style="color: {col}; font-weight: 600;">{p}/{t}</span>'
-        if st == "PASSED":
-            return '<span style="color: var(--pipeline-green); font-weight: 600;">PASS</span>'
-        if st == "FAILED":
-            return '<span style="color: var(--pipeline-red); font-weight: 600;">FAIL</span>'
-    if rec == "TEST_FAILURE":
-        return '<span style="color: var(--pipeline-red); font-weight: 600;">FAIL</span>'
-    return '<span style="color: var(--pipeline-text-muted);">&mdash;</span>'
-
-
 
 
 def format_history_time(raw: Any) -> str:
@@ -5854,7 +5777,6 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       updateMatrixUI(data);
       updateDepthUI(data);
       updatePoolUI(data);
-
 
 
       // Explicitly trigger render on synchronized data
