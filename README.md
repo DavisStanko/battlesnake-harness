@@ -13,7 +13,6 @@ Statistically rigorous A/B testing harness and in-process simulation engine for 
 - **Target-Driven Acceptance**: Every run declares a target (IMPROVEMENT or PARITY) that determines which gates apply and what counts as acceptance. Self-play alone never accepts a change.
 - **External Snake Pool Gate**: Common-random-number paired evaluations against external community snake pools (e.g., community snakes via `snake-zoo`).
 - **Live Web Dashboard & Multi-Mode ETA**: Real-time browser dashboard with persistent per-mode timing history and blended total-run ETA estimation.
-- **Results Ledger & Run History**: Persistent CSV ledger of every experiment, plus the JSON run history that powers the dashboard.
 
 ## Language Support: Python vs Non-Python
 
@@ -48,8 +47,6 @@ python ab_test.py --desc "Starter variant improvement test" --target IMPROVEMENT
 | :--- | :--- |
 | **IMPROVEMENT** | Matrix non-regression with `KEEP` in >= 1 mode, plus pool $\Delta > 0$ with $z \ge 1.645$. |
 | **PARITY** | Stage 1 pool $z > -1.645$, and Stage 2 matrix KEEP or PARITY. |
-
-Every experiment is recorded in `results_ledger.csv`, whatever the outcome.
 
 ## Pool Mode & Snake Zoo Adapter
 
@@ -87,23 +84,11 @@ python ab_dashboard.py --port 8888
 - **Standardized Chip Taxonomy**:
   - **Individual Rows & Overall Stage Rails**: Strictly `QUEUED` (neutral grey), `WORSE` (red), `BETTER` (green), and `EQUAL` (amber/yellow) across all individual test rows, mode rows, and stage rail cards.
   - **Header Status Badge**: Displays the overall run status: `IDLE`, `RUNNING`, `WORSE`, `BETTER`, or `EQUAL` alongside the target chip (`🎯 PARITY`, `🎯 IMPROVEMENT`, etc.).
-  - **Run History Verdict**: Text is strictly `KEPT` or `REVERTED`, color-coded to reflect outcome quality: green for improvement (`BETTER`), yellow for parity (`EQUAL`, e.g., equal but reverted), and red for regression (`WORSE`).
 - **Normalized Stage Card Sizing**:
   - Cards 1 (Zoo Pool Gate) and 2 (Self-Play Matrix) are locked to an identical normalized fixed height (275px panel, 220px body with `overflow-y: hidden`). Each fits all 4 standardized mode rows with **zero scrollbars, zero clipped text, and zero dead whitespace**.
   - Stage inspection is directly addressable via query parameter or URL hash (`?stage=self|pool` or `#self`, `#pool`).
-- **Run History (9-Column Ledger)**: One row per recorded run (Date, Experiment, Tests, Src, Constrictor, Royale, Duel, Standard, Verdict). Stacks self-play and pool results in each mode column when both are present, labeled once per row in the Src column.
 - **Persistent Timing History**: Completed mode durations are appended to `mode_timings.json`.
 - **Total Run ETA**: Blends the active mode's live pace (once $\ge 20$ games have finished) with historical medians for upcoming modes to provide an accurate total job completion estimate.
-
-## Results Ledger & Run History
-
-Every run appends one summary row to `results_ledger.csv`:
-```csv
-date,description,self-play delta if run,pool delta per mode,decision
-2026-10-20 18:41:34,Pool benchmark evaluation,,duel: -20.0% (z=-2.18),REVERT
-```
-
-Full run records are stored as JSON in `ab_results/ab_history.json`; the dashboard reads them to restore live state and to render Run History.
 
 ## Strategy Interface
 

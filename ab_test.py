@@ -1552,206 +1552,6 @@ def run_binary_smoke_test(
         kill_servers(proc_base, proc_var)
 
 
-# ── History & Reporting ──────────────────────────────────────────────────────
-
-def export_history_csv(history: list, csv_path: Path) -> None:
-    with csv_path.open("w", newline="", encoding="utf-8") as f:
-        writer = csv.writer(f)
-        writer.writerow(["Date & Time", "Tested Change", "Baseline", "Draws", "Variant", "Decision"])
-        for run in history:
-            timestamp = run.get("timestamp", "-")
-            desc = run.get("experiment_desc") or run.get("description") or "Unspecified Experiment"
-            total = run.get("total_games", 0)
-
-            base = run.get("baseline", {})
-            b_wins = base.get("wins", 0) if base else 0
-            b_rate = base.get("rate") if base else None
-            if b_rate is None and total > 0:
-                b_rate = round((b_wins / total) * 100.0, 1)
-            b_str = f"{b_rate:.1f}% ({b_wins}W)" if b_rate is not None else "-"
-
-            var = run.get("variant", {})
-            v_wins = var.get("wins", 0) if var else 0
-            v_rate = var.get("rate") if var else None
-            if v_rate is None and total > 0:
-                v_rate = round((v_wins / total) * 100.0, 1)
-            v_str = f"{v_rate:.1f}% ({v_wins}W)" if v_rate is not None else "-"
-
-            d_count = None
-            if "draws" in run and isinstance(run["draws"], (int, float)):
-                d_count = run["draws"]
-            elif base and isinstance(base.get("draws"), (int, float)):
-                d_count = base["draws"]
-            elif "draws" in run and isinstance(run["draws"], dict) and isinstance(run["draws"].get("count"), (int, float)):
-                d_count = run["draws"]["count"]
-
-            if d_count is not None:
-                d_rate = round((d_count / total * 100.0), 1) if total > 0 else 0.0
-                d_cnt_str = f"{d_count:.2f}".rstrip('0').rstrip('.') if isinstance(d_count, float) else f"{d_count}"
-                draw_str = f"{d_rate:.1f}% ({d_cnt_str}D)"
-            else:
-                draw_str = "-"
-
-            rec = run.get("recommendation", "PENDING")
-            writer.writerow([timestamp, desc, b_str, draw_str, v_str, rec])
-
-
-def save_run_history(
-    strategy_baseline: str,
-    strategy_variant: str,
-    total_games: int,
-    results: dict,
-    stop_type: str,
-    stop_reason: str,
-    recommendation: str,
-    experiment_desc: str = "Unspecified Experiment",
-    matrix_results: Optional[List[dict]] = None,
-    game_mode: str = "standard",
-    results_dir: Optional[Path] = None,
-    depth_results: Optional[dict] = None,
-    unit_tests_data: Optional[dict] = None,
-    pool_data: Optional[Any] = None,
-) -> Path:
-    out_dir = Path(results_dir) if results_dir is not None else (PROJECT_ROOT / "ab_results")
-    out_dir.mkdir(parents=True, exist_ok=True)
-    history_file = out_dir / "ab_history.json"
-    history_csv_file = out_dir / "ab_history.csv"
-
-    w_base = round(results[strategy_baseline]["wins"], 2) if isinstance(results[strategy_baseline]["wins"], float) else results[strategy_baseline]["wins"]
-    l_base = round(results[strategy_baseline]["losses"], 2) if isinstance(results[strategy_baseline]["losses"], float) else results[strategy_baseline]["losses"]
-    d_base = round(results[strategy_baseline]["draws"], 2) if isinstance(results[strategy_baseline]["draws"], float) else results[strategy_baseline]["draws"]
-    rate_base = round((w_base / total_games * 100.0) if total_games > 0 else 0.0, 1)
-
-    w_var = round(results[strategy_variant]["wins"], 2) if isinstance(results[strategy_variant]["wins"], float) else results[strategy_variant]["wins"]
-    l_var = round(results[strategy_variant]["losses"], 2) if isinstance(results[strategy_variant]["losses"], float) else results[strategy_variant]["losses"]
-    d_var = round(results[strategy_variant]["draws"], 2) if isinstance(results[strategy_variant]["draws"], float) else results[strategy_variant]["draws"]
-    rate_var = round((w_var / total_games * 100.0) if total_games > 0 else 0.0, 1)
-
-    history = []
-    if history_file.exists():
-        with history_file.open("r", encoding="utf-8") as f:
-            data = json.load(f)
-            if isinstance(data, list):
-                history = data
-
-    sanitized_matrix = None
-    if matrix_results is not None:
-        sanitized_matrix = []
-        for mr in matrix_results:
-            mr_copy = dict(mr)
-            if "results" in mr_copy and isinstance(mr_copy["results"], dict):
-                mr_copy["results"] = {
-                    s: {
-                        k: (round(v, 2) if isinstance(v, float) else v)
-                        for k, v in s_res.items()
-                    } if isinstance(s_res, dict) else s_res
-                    for s, s_res in mr_copy["results"].items()
-                }
-            sanitized_matrix.append(mr_copy)
-
-    # Check if this run should merge into an existing recent entry with the same description
-    # (e.g., external pool benchmark following self-play matrix for the same experiment)
-    matched_idx = None
-    if history:
-        for i in range(len(history) - 1, max(-1, len(history) - 6), -1):
-            prev = history[i]
-            prev_desc = prev.get("experiment_desc") or prev.get("description")
-            if experiment_desc and prev_desc == experiment_desc:
-                has_mr_prev = prev.get("matrix_results") is not None
-                has_mr_curr = sanitized_matrix is not None
-                has_pool_prev = prev.get("pool_data") is not None
-                has_pool_curr = pool_data is not None
-
-                if (has_mr_prev and not has_pool_prev and has_pool_curr) or \
-                   (has_pool_prev and not has_mr_prev and has_mr_curr):
-                    matched_idx = i
-                    break
-
-    if matched_idx is not None:
-        existing = history[matched_idx]
-        if pool_data is not None:
-            existing["pool_data"] = pool_data
-        if sanitized_matrix is not None:
-            existing["matrix_results"] = sanitized_matrix
-        if depth_results is not None:
-            existing["depth_results"] = depth_results
-        if total_games > existing.get("total_games", 0):
-            existing["total_games"] = total_games
-            existing["baseline"] = {"wins": w_base, "losses": l_base, "draws": d_base, "rate": rate_base}
-            existing["variant"] = {"wins": w_var, "losses": l_var, "draws": d_var, "rate": rate_var}
-        existing["timestamp"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        existing["recommendation"] = recommendation
-        existing["stop_type"] = stop_type
-        existing["stop_reason"] = stop_reason
-        if unit_tests_data is not None and existing.get("unit_tests") is None:
-            existing["unit_tests"] = unit_tests_data
-    else:
-        run_entry = {
-            "run_id": len(history) + 1,
-            "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "experiment_desc": experiment_desc,
-            "strategy_baseline": strategy_baseline,
-            "strategy_variant": strategy_variant,
-            "game_mode": game_mode,
-            "total_games": total_games,
-            "baseline": {"wins": w_base, "losses": l_base, "draws": d_base, "rate": rate_base},
-            "variant": {"wins": w_var, "losses": l_var, "draws": d_var, "rate": rate_var},
-            "recommendation": recommendation,
-            "stop_type": stop_type,
-            "stop_reason": stop_reason,
-        }
-        if sanitized_matrix is not None:
-            run_entry["matrix_results"] = sanitized_matrix
-        if depth_results is not None:
-            run_entry["depth_results"] = depth_results
-        if unit_tests_data is not None:
-            run_entry["unit_tests"] = unit_tests_data
-        if pool_data is not None:
-            run_entry["pool_data"] = pool_data
-        history.append(run_entry)
-    history = history[-10:]
-
-    with history_file.open("w", encoding="utf-8") as f:
-        json.dump(history, f, indent=2, default=str)
-
-    export_history_csv(history, history_csv_file)
-    return history_file
-
-
-def append_results_ledger(
-    description: str,
-    self_play_delta: Optional[str] = None,
-    pool_delta: Optional[str] = None,
-    decision: str = "PARITY",
-    run_date: Optional[str] = None,
-    ledger_path: Optional[Path] = None,
-) -> Path:
-    """
-    Appends one row per experiment to battlesnake-harness/results_ledger.csv:
-    date, description, self-play delta if run, pool delta per mode, decision.
-    """
-    if ledger_path is None:
-        ledger_path = HARNESS_DIR / "results_ledger.csv"
-    if run_date is None:
-        run_date = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-
-    file_exists = ledger_path.exists()
-    header = ["date", "description", "self-play delta if run", "pool delta per mode", "decision"]
-
-    with open(ledger_path, "a", newline="", encoding="utf-8") as f:
-        writer = csv.writer(f)
-        if not file_exists:
-            writer.writerow(header)
-        writer.writerow([
-            run_date,
-            description,
-            self_play_delta if self_play_delta is not None else "",
-            pool_delta if pool_delta is not None else "",
-            decision,
-        ])
-    return ledger_path
-
-
 # ── Checkpoint Persistence & Resumption ──────────────────────────────────────
 
 CHECKPOINT_FILE_NAME = ".active_checkpoint.json"
@@ -1795,7 +1595,6 @@ def print_summary(
     results: dict,
     stop_type: str,
     stop_reason: str,
-    history_path: Path,
     experiment_desc: str = "Unspecified Experiment",
     recommendation: str = None,
     keep_threshold: float = THRESHOLD_IMPROVEMENT,
@@ -1893,7 +1692,6 @@ def print_summary(
         print(sub_sep)
     print()
     print(f"Final Recommendation:   {recommendation} (Win Share: {var_win_share:.1f}% vs Target: {keep_threshold:.1f}%)")
-    print(f"History File:           {history_path}")
     print(sep)
     print()
 
@@ -1905,7 +1703,6 @@ def print_matrix_summary(
     total_games: int,
     total_wall_sec: float,
     experiment_desc: str,
-    history_path: Path,
 ) -> None:
     sep = "=" * 88
     sub_sep = "-" * 88
@@ -1963,7 +1760,6 @@ def print_matrix_summary(
     total_elim_changes = sum(m.get("total_elim_decision_changes", 0) for m in matrix_results)
     if total_elim_changes > 0:
         print(f"Total Root Elim Decision Changes: {total_elim_changes}")
-    print(f"History File:           {history_path}")
     print(sep)
     print()
 
@@ -2797,29 +2593,13 @@ def run_ab_test_engine(
             overall_stop_reason = pool_stage_res.get("stop_reason", "External pool gate confirmed regression.")
             total_wall_sec = time.perf_counter() - t_wall_start
 
-            history_path = save_run_history(
-                _baseline_module_name,
-                _variant_module_name,
-                sum(m["games"] for m in pool_mode_stats),
-                {
-                    _baseline_module_name: {"wins": 0, "losses": 0, "draws": 0},
-                    _variant_module_name: {"wins": 0, "losses": 0, "draws": 0},
-                },
-                overall_stop_type,
-                overall_stop_reason,
-                overall_recommendation,
-                experiment_desc=desc,
-                matrix_results=None,
-                game_mode=modes,
-                pool_data=pool_mode_stats,
-            )
 
             if dash_client is not None:
                 dash_client.set_finished(
                     overall_stop_type,
                     overall_stop_reason,
                     overall_recommendation,
-                    str(history_path),
+                    "",
                     duration_sec=total_wall_sec,
                     pool_modes=pool_mode_stats,
                     opponents=pool_stage_res.get("opponents", []),
@@ -2835,13 +2615,6 @@ def run_ab_test_engine(
                     d += ")"
                 pool_deltas.append(d)
             pool_delta_per_mode = ", ".join(pool_deltas)
-            ledger_path = append_results_ledger(
-                description=desc,
-                self_play_delta="",
-                pool_delta=pool_delta_per_mode,
-                decision=overall_recommendation,
-            )
-            print(f"  Results Ledger:   Appended row to {ledger_path.resolve()}")
             print_matrix_summary(
                 matrix_results=[],
                 overall_recommendation=overall_recommendation,
@@ -2849,7 +2622,6 @@ def run_ab_test_engine(
                 total_games=sum(m["games"] for m in pool_mode_stats),
                 total_wall_sec=total_wall_sec,
                 experiment_desc=desc,
-                history_path=history_path,
             )
             clear_checkpoint(results_dir)
             return
@@ -3041,20 +2813,8 @@ def run_ab_test_engine(
         if is_partial_matrix:
             overall_stop_reason += f" [Note: Isolated mode test on {mode_names}]"
 
-        history_path = save_run_history(
-            STRATEGY_BASELINE,
-            STRATEGY_VARIANT,
-            total_games_all,
-            agg_results,
-            overall_stop_type,
-            overall_stop_reason,
-            overall_recommendation,
-            experiment_desc=desc,
-            matrix_results=matrix_results,
-            game_mode=modes,
-        )
 
-        dash_client.set_finished(overall_stop_type, overall_stop_reason, overall_recommendation, str(history_path), duration_sec=total_wall_sec)
+        dash_client.set_finished(overall_stop_type, overall_stop_reason, overall_recommendation, "", duration_sec=total_wall_sec)
         time.sleep(0.3)
 
         print_matrix_summary(
@@ -3064,7 +2824,6 @@ def run_ab_test_engine(
             total_games=total_games_all,
             total_wall_sec=total_wall_sec,
             experiment_desc=desc,
-            history_path=history_path,
         )
 
         clear_checkpoint(results_dir)
@@ -3079,12 +2838,6 @@ def run_ab_test_engine(
                 s_int = r.get("seal_interval", [0.0, 0.0])
                 d += f" [sealed {r['decision']} @ {r['total_played']}g, z in [{s_int[0]:+.2f}, {s_int[1]:+.2f}]]"
             self_play_deltas.append(d)
-        append_results_ledger(
-            description=desc,
-            self_play_delta=", ".join(self_play_deltas),
-            pool_delta="",
-            decision=overall_recommendation,
-        )
         return
 
     elif skipped_modes and not keep_modes and not parity_modes:
@@ -3094,19 +2847,7 @@ def run_ab_test_engine(
         if is_partial_matrix:
             overall_stop_reason += f" [Note: Isolated mode test on {mode_names}]"
 
-        history_path = save_run_history(
-            STRATEGY_BASELINE,
-            STRATEGY_VARIANT,
-            total_games_all,
-            agg_results,
-            overall_stop_type,
-            overall_stop_reason,
-            overall_recommendation,
-            experiment_desc=desc,
-            matrix_results=matrix_results,
-            game_mode=modes,
-        )
-        dash_client.set_finished(overall_stop_type, overall_stop_reason, overall_recommendation, str(history_path), duration_sec=total_wall_sec)
+        dash_client.set_finished(overall_stop_type, overall_stop_reason, overall_recommendation, "", duration_sec=total_wall_sec)
         clear_checkpoint(results_dir)
         return
 
@@ -3148,26 +2889,13 @@ def run_ab_test_engine(
     if is_partial_matrix:
         overall_stop_reason += f" [Note: Isolated mode test on {mode_names}]"
 
-    history_path = save_run_history(
-        STRATEGY_BASELINE,
-        STRATEGY_VARIANT,
-        total_games_all,
-        agg_results,
-        overall_stop_type,
-        overall_stop_reason,
-        overall_recommendation,
-        experiment_desc=desc,
-        matrix_results=matrix_results,
-        game_mode=modes,
-        pool_data=pool_mode_stats,
-    )
 
     if dash_client is not None:
         dash_client.set_finished(
             overall_stop_type,
             overall_stop_reason,
             overall_recommendation,
-            str(history_path),
+            "",
             duration_sec=total_wall_sec,
             pool_modes=pool_mode_stats,
             opponents=pool_stage_res.get("opponents", []) if pool_stage_res else [],
@@ -3181,17 +2909,10 @@ def run_ab_test_engine(
         total_games=total_games_all,
         total_wall_sec=total_wall_sec,
         experiment_desc=desc,
-        history_path=history_path,
     )
 
     clear_checkpoint(results_dir)
 
-    append_results_ledger(
-        description=desc,
-        self_play_delta=", ".join(self_play_deltas),
-        pool_delta=", ".join(pool_deltas),
-        decision=overall_recommendation,
-    )
     return
 
 
@@ -3701,7 +3422,6 @@ def run_pool_benchmark(
     """
     Evaluates candidate strategy vs pool and baseline strategy vs pool using the same seed stream.
     Reports win share per mode for both, the difference, and the paired z-score.
-    Appends experiment results to battlesnake-harness/results_ledger.csv.
     """
     if not target:
         raise ValueError("Missing mandatory parameter: 'target'. Must specify --target (e.g. PARITY or IMPROVEMENT).")
@@ -3822,38 +3542,15 @@ def run_pool_benchmark(
             d += ")"
         pool_deltas.append(d)
     pool_delta_per_mode = ", ".join(pool_deltas)
-    ledger_path = append_results_ledger(
-        description=desc,
-        self_play_delta="",
-        pool_delta=pool_delta_per_mode,
-        decision=overall_decision,
-    )
-    print(f"  Results Ledger:   Appended row to {ledger_path.resolve()}")
     print("=" * 80 + "\n")
 
-    history_path = save_run_history(
-        strategy_baseline=baseline_module,
-        strategy_variant=variant_module,
-        total_games=sum(m["games"] for m in all_mode_stats),
-        results={
-            baseline_module: {"wins": 0, "losses": 0, "draws": 0},
-            variant_module: {"wins": 0, "losses": 0, "draws": 0},
-        },
-        stop_type=overall_stop_type,
-        stop_reason=overall_reason,
-        recommendation=overall_decision,
-        experiment_desc=desc,
-        matrix_results=None,
-        game_mode=modes,
-        pool_data=all_mode_stats,
-    )
 
     if dash_client is not None:
         dash_client.set_finished(
             stop_type=overall_stop_type,
             stop_reason=overall_reason,
             recommendation=overall_decision,
-            csv_path=str(ledger_path.resolve()),
+            csv_path="",
             duration_sec=total_wall_sec,
             pool_modes=all_mode_stats,
             opponents=overall_opp_list,

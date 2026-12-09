@@ -43,9 +43,8 @@ class TestPoolGateEnforcement(unittest.TestCase):
 
     @patch("ab_test.ensure_dashboard_running")
     @patch("ab_test.print_matrix_summary")
-    @patch("ab_test.append_results_ledger")
     def test_parity_fails_loudly_if_pool_cannot_run(
-        self, mock_ledger, mock_summary, mock_dash_fn
+        self, mock_summary, mock_dash_fn
     ):
         """A PARITY target must fail loudly in Stage 3 if pool config is missing, writing no completed history."""
         mock_dash = MagicMock()
@@ -63,20 +62,12 @@ class TestPoolGateEnforcement(unittest.TestCase):
                     )
                 self.assertIn("External pool gate required", str(ctx.exception))
 
-        # Check history file: must NOT contain a MATRIX_COMPLETE record
-        history_file = self.temp_dir / "ab_results" / "ab_history.json"
-        if history_file.exists():
-            records = json.loads(history_file.read_text())
-            for r in records:
-                self.assertNotEqual(r.get("stop_type"), "MATRIX_COMPLETE")
-
     @patch("ab_test.ensure_dashboard_running")
     @patch("ab_test.print_matrix_summary")
-    @patch("ab_test.append_results_ledger")
     @patch("ab_test.run_pool_stage")
     @patch("ab_test._run_single_mode_simulation")
     def test_pool_revert_rejects_without_self_play(
-        self, mock_sim, mock_pool_stage, mock_ledger, mock_summary, mock_dash_fn
+        self, mock_sim, mock_pool_stage, mock_summary, mock_dash_fn
     ):
         """A Stage 3 pool REVERT rejects immediately without running self-play."""
         mock_dash = MagicMock()
@@ -104,19 +95,16 @@ class TestPoolGateEnforcement(unittest.TestCase):
         mock_pool_stage.assert_called_once()
         mock_sim.assert_not_called()
 
-        history_file = self.temp_dir / "ab_results" / "ab_history.json"
-        self.assertTrue(history_file.exists())
-        records = json.loads(history_file.read_text())
-        self.assertEqual(len(records), 1)
-        self.assertEqual(records[0]["recommendation"], "REVERT")
-        self.assertEqual(records[0]["stop_type"], "POOL_FAILED")
+        mock_dash.set_finished.assert_called()
+        args = mock_dash.set_finished.call_args.args
+        self.assertEqual(args[2], "REVERT")
+        self.assertEqual(args[0], "POOL_FAILED")
 
     @patch("ab_test.ensure_dashboard_running")
     @patch("ab_test.print_matrix_summary")
-    @patch("ab_test.append_results_ledger")
     @patch("ab_test.run_pool_stage")
     def test_parity_pool_pass_proceeds_to_self_play_and_records_pool_data(
-        self, mock_pool_stage, mock_ledger, mock_summary, mock_dash_fn
+        self, mock_pool_stage, mock_summary, mock_dash_fn
     ):
         """A PARITY target whose pool passes proceeds to self-play, producing final history with both pool and matrix data."""
         mock_dash = MagicMock()
@@ -168,20 +156,16 @@ class TestPoolGateEnforcement(unittest.TestCase):
 
         mock_pool_stage.assert_called_once()
 
-        history_file = self.temp_dir / "ab_results" / "ab_history.json"
-        self.assertTrue(history_file.exists())
-        records = json.loads(history_file.read_text())
-        self.assertEqual(len(records), 1)
-        self.assertIsNotNone(records[0].get("pool_data"))
-        self.assertEqual(records[0]["stop_type"], "MATRIX_COMPLETE")
-        self.assertEqual(records[0]["recommendation"], "PARITY")
+        mock_dash.set_finished.assert_called()
+        args = mock_dash.set_finished.call_args.args
+        self.assertEqual(args[0], "MATRIX_COMPLETE")
+        self.assertEqual(args[2], "PARITY")
 
     @patch("ab_test.ensure_dashboard_running")
     @patch("ab_test.print_matrix_summary")
-    @patch("ab_test.append_results_ledger")
     @patch("ab_test.run_pool_stage")
     def test_improvement_requires_self_play_improvement(
-        self, mock_pool_stage, mock_ledger, mock_summary, mock_dash_fn
+        self, mock_pool_stage, mock_summary, mock_dash_fn
     ):
         """IMPROVEMENT reverts if self-play only reaches parity, and accepts if self-play achieves KEEP."""
         mock_dash = MagicMock()
@@ -232,10 +216,9 @@ class TestPoolGateEnforcement(unittest.TestCase):
                     skip_smoke=True,
                 )
 
-        history_file = self.temp_dir / "ab_results" / "ab_history.json"
-        records = json.loads(history_file.read_text())
-        self.assertEqual(records[-1]["recommendation"], "REVERT")
-        self.assertEqual(records[-1]["stop_type"], "MATRIX_PARITY_FAILED_TARGET")
+        args = mock_dash.set_finished.call_args.args
+        self.assertEqual(args[2], "REVERT")
+        self.assertEqual(args[0], "MATRIX_PARITY_FAILED_TARGET")
 
         # Case 2: At least 1 mode KEEP -> KEEP
         keep_result = dict(parity_result)
@@ -252,16 +235,15 @@ class TestPoolGateEnforcement(unittest.TestCase):
                     skip_smoke=True,
                 )
 
-        records = json.loads(history_file.read_text())
-        self.assertEqual(records[-1]["recommendation"], "KEEP")
-        self.assertEqual(records[-1]["stop_type"], "MATRIX_COMPLETE")
+        args = mock_dash.set_finished.call_args.args
+        self.assertEqual(args[2], "KEEP")
+        self.assertEqual(args[0], "MATRIX_COMPLETE")
 
     @patch("ab_test.ensure_dashboard_running")
     @patch("ab_test.print_matrix_summary")
-    @patch("ab_test.append_results_ledger")
     @patch("ab_test.run_pool_stage")
     def test_rule3_parity_run_runs_pool_unconditionally(
-        self, mock_pool_stage, mock_ledger, mock_summary, mock_dash_fn
+        self, mock_pool_stage, mock_summary, mock_dash_fn
     ):
         """Under Rule 3, a proven blunder fix runs as PARITY: the pool stage executes and the run completes."""
         mock_dash = MagicMock()
@@ -309,12 +291,10 @@ class TestPoolGateEnforcement(unittest.TestCase):
 
         mock_pool_stage.assert_called_once()
 
-        history_file = self.temp_dir / "ab_results" / "ab_history.json"
-        self.assertTrue(history_file.exists())
-        records = json.loads(history_file.read_text())
-        self.assertEqual(len(records), 1)
-        self.assertEqual(records[0]["stop_type"], "MATRIX_COMPLETE")
-        self.assertEqual(records[0]["recommendation"], "PARITY")
+        mock_dash.set_finished.assert_called()
+        args = mock_dash.set_finished.call_args.args
+        self.assertEqual(args[0], "MATRIX_COMPLETE")
+        self.assertEqual(args[2], "PARITY")
 
     def test_execute_pool_evaluation_round_fast_abort_on_revert(self):
         """A round whose first mode reverts runs no later mode, returns exactly one mode of stats, and records unrun modes."""
