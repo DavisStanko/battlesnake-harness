@@ -256,7 +256,6 @@ class TestDashboardSkip(unittest.TestCase):
         self.assertEqual(d["matrix_progress"][1]["games"], 1)
         self.assertEqual(d["matrix_progress"][1]["win_share"], 100.0)
 
-
     def test_4p_initial_and_zero_win_display(self):
         self.state.handle_update({
             "action": "init",
@@ -492,10 +491,6 @@ class TestDashboardSkip(unittest.TestCase):
         for pt in corners + cardinals:
             self.assertEqual(v_counts_2p[pt], 25, f"2P variant spawn at {pt} was visited {v_counts_2p[pt]} times, expected 25")
             self.assertEqual(b_counts_2p[pt], 25, f"2P baseline spawn at {pt} was visited {b_counts_2p[pt]} times, expected 25")
-
-
-
-
 
     def test_omitted_modes_render_skipped(self):
         from ab_dashboard import render_html_with_state, DASHBOARD_HTML
