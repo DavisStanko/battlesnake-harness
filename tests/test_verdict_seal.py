@@ -184,6 +184,32 @@ class TestSyntheticVerdictSeal(unittest.TestCase):
         self.assertLess(z_min, -Z_CRIT_REGRESSION)
         self.assertGreater(z_max, Z_CRIT_KEEP)
 
+    def test_duel_parity_target_seals_not_worse_before_keep_is_locked(self):
+        """PARITY target stops once no completion can regress, even if KEEP/PARITY still varies."""
+        is_sealed, decision, reason, _ = check_verdict_seal(
+            num_snakes=2,
+            target="PARITY",
+            total_played=187,
+            target_games=200,
+            wins=99,
+            draws=0,
+        )
+        self.assertTrue(is_sealed)
+        self.assertEqual(decision, "PARITY")
+        self.assertIn("NOT_WORSE", reason)
+
+        # IMPROVEMENT still needs equal/better to be fully locked.
+        is_sealed, decision, _, _ = check_verdict_seal(
+            num_snakes=2,
+            target="IMPROVEMENT",
+            total_played=187,
+            target_games=200,
+            wins=99,
+            draws=0,
+        )
+        self.assertFalse(is_sealed)
+        self.assertIsNone(decision)
+
     def test_parity_active_vs_disabled_verdicts_identical(self):
         """
         (3) PARITY pipeline verification:
@@ -247,17 +273,24 @@ class TestSyntheticVerdictSeal(unittest.TestCase):
                 delta_pts=d_f_full,
             )
 
-            # Verdicts must be strictly identical!
+            # PARITY runs only care about worse vs not-worse, so the sealed
+            # verdict and the full run must agree on that binary outcome.
+            sealed_binary = "REVERT" if sealed_verdict == "REVERT" else "NOT_WORSE"
+            full_binary = "REVERT" if full_verdict == "REVERT" else "NOT_WORSE"
             self.assertEqual(
-                sealed_verdict,
+                sealed_binary,
+                full_binary,
+                f"Outcome mismatch in scenario '{sc['name']}': active={sealed_verdict} vs disabled={full_verdict}"
+            )
+            self.assertEqual(
                 full_verdict,
-                f"Verdict mismatch in scenario '{sc['name']}': active={sealed_verdict} vs disabled={full_verdict}"
-            )
-            self.assertEqual(
-                sealed_verdict,
                 sc["expected"],
-                f"Expected {sc['expected']}, got {sealed_verdict} in scenario '{sc['name']}'"
+                f"Expected {sc['expected']}, got {full_verdict} in scenario '{sc['name']}'"
             )
+            if sc["expected"] == "REVERT":
+                self.assertEqual(sealed_verdict, "REVERT")
+            else:
+                self.assertNotEqual(sealed_verdict, "REVERT")
 
 
 class TestReplayCheckSyntheticRuns(unittest.TestCase):
@@ -389,8 +422,13 @@ class TestReplayCheckSyntheticRuns(unittest.TestCase):
                     delta_pts=delta_pts,
                 )
 
-            self.assertEqual(sealed_decision, full_decision, sc["label"])
-            self.assertEqual(sealed_decision, sc["expected"], sc["label"])
+            if sc["target"] == "IMPROVEMENT":
+                self.assertEqual(sealed_decision, full_decision, sc["label"])
+            else:
+                sealed_binary = "REVERT" if sealed_decision == "REVERT" else "NOT_WORSE"
+                full_binary = "REVERT" if full_decision == "REVERT" else "NOT_WORSE"
+                self.assertEqual(sealed_binary, full_binary, sc["label"])
+            self.assertEqual(full_decision, sc["expected"], sc["label"])
             total_games_saved += total_games - sealed_game
 
         self.assertGreater(total_games_saved, 0)
@@ -441,24 +479,50 @@ class TestPoolVerdictSeal(unittest.TestCase):
         self.assertIsNone(decision)
         self.assertIsNone(reason)
 
+    def test_parity_target_seals_not_worse_mix(self):
+        # The last game can produce KEEP or PARITY, but never REVERT.
+        diffs = [1.0] * 30 + [-1.0] * 19
+        is_sealed, decision, reason = check_pool_verdict_seal(
+            num_snakes=2, diffs=diffs, target_games=50, target="PARITY"
+        )
+        self.assertTrue(is_sealed)
+        self.assertEqual(decision, "PARITY")
+        self.assertIn("NOT_WORSE", reason)
+
+        # IMPROVEMENT requires the full three-way verdict to be locked.
+        is_sealed, decision, _ = check_pool_verdict_seal(
+            num_snakes=2, diffs=diffs, target_games=50, target="IMPROVEMENT"
+        )
+        self.assertFalse(is_sealed)
+        self.assertIsNone(decision)
+
     def test_sealed_verdict_always_matches_full_run(self):
-        """A sealed prefix must agree with the verdict of every possible full run."""
+        """A sealed prefix must agree with the verdict/outcome of every possible full run."""
         rng = random.Random(20261209)
-        for num_snakes, achievable in (
-            (2, [-1.0, -0.5, 0.0, 0.5, 1.0]),
-            (4, ACHIEVABLE_DIFFS_4P),
-        ):
-            for _ in range(25):
-                full = [rng.choice(achievable) for _ in range(50)]
-                for n in range(2, 50):
-                    is_sealed, decision, _ = check_pool_verdict_seal(
-                        num_snakes=num_snakes,
-                        diffs=full[:n],
-                        target_games=50,
-                    )
-                    if is_sealed:
-                        self.assertEqual(decision, _pool_final_decision(num_snakes, full))
-                        break
+        for target in ("IMPROVEMENT", "PARITY"):
+            for num_snakes, achievable in (
+                (2, [-1.0, -0.5, 0.0, 0.5, 1.0]),
+                (4, ACHIEVABLE_DIFFS_4P),
+            ):
+                for _ in range(25):
+                    full = [rng.choice(achievable) for _ in range(50)]
+                    for n in range(2, 50):
+                        is_sealed, decision, _ = check_pool_verdict_seal(
+                            num_snakes=num_snakes,
+                            diffs=full[:n],
+                            target_games=50,
+                            target=target,
+                        )
+                        if is_sealed:
+                            full_decision = _pool_final_decision(num_snakes, full)
+                            if target == "IMPROVEMENT":
+                                self.assertEqual(decision, full_decision)
+                            else:
+                                self.assertEqual(
+                                    decision == "REVERT",
+                                    full_decision == "REVERT",
+                                )
+                            break
 
 
 if __name__ == "__main__":

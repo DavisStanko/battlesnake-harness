@@ -374,6 +374,7 @@ def check_verdict_seal(
         is_keep = (z_min >= Z_CRIT_KEEP and ws_min >= keep_threshold)
         is_revert = (z_max <= -Z_CRIT_REGRESSION)
         is_parity = (z_min > -Z_CRIT_REGRESSION and (z_max < Z_CRIT_KEEP or ws_max < keep_threshold))
+        is_not_worse = (z_min > -Z_CRIT_REGRESSION)
     else:
         if diffs is None and cand_points is not None:
             diffs = [(4.0 / 3.0) * float(p) - 2.0 for p in cand_points]
@@ -386,6 +387,7 @@ def check_verdict_seal(
         is_keep = (z_min >= Z_CRIT_KEEP and mean_min > 0)
         is_revert = (z_max <= -Z_CRIT_REGRESSION and mean_max < 0)
         is_parity = (z_min > -Z_CRIT_REGRESSION and z_max < Z_CRIT_KEEP)
+        is_not_worse = (mean_min >= 0 or z_min > -Z_CRIT_REGRESSION)
 
     if is_keep:
         sealed_decision = "KEEP"
@@ -406,6 +408,14 @@ def check_verdict_seal(
         stop_reason = (
             f"Mode verdict sealed as PARITY at game {total_played}/{target_games} "
             f"(final z guaranteed in [{z_min:+.2f}, {z_max:+.2f}] within parity confidence band). Confident no regression."
+        )
+        return True, sealed_decision, stop_reason, (round(z_min, 2), round(z_max, 2))
+    elif norm_target == "PARITY" and is_not_worse:
+        sealed_decision = "PARITY"
+        stop_reason = (
+            f"Mode verdict sealed as NOT_WORSE at game {total_played}/{target_games} "
+            f"(final z guaranteed in [{z_min:+.2f}, {z_max:+.2f}] > -{Z_CRIT_REGRESSION:.2f}). "
+            f"Equal or better is guaranteed."
         )
         return True, sealed_decision, stop_reason, (round(z_min, 2), round(z_max, 2))
 
@@ -455,6 +465,7 @@ def check_pool_verdict_seal(
     num_snakes: int,
     diffs: Sequence[float],
     target_games: int,
+    target: str = "IMPROVEMENT",
 ) -> Tuple[bool, Optional[str], Optional[str]]:
     """
     Returns whether the external pool-gate verdict is mathematically sealed for
@@ -464,6 +475,11 @@ def check_pool_verdict_seal(
         z = mean(diffs) / (std(diffs) / sqrt(N))
     using KEEP at z >= +1.645 (and mean > 0), REVERT at z <= -1.645 (and
     mean < 0), and PARITY otherwise.
+
+    The target controls what "sealed" means:
+      * IMPROVEMENT requires the full KEEP/REVERT/PARITY verdict to be locked.
+      * PARITY only cares about the binary outcome: stop once the run is
+        guaranteed worse (REVERT) or guaranteed not worse (KEEP or PARITY).
 
     For the last few games every completion is enumerated exactly. Further out,
     conservative bounds are used so a result is only sealed when it truly cannot
@@ -481,6 +497,7 @@ def check_pool_verdict_seal(
     if not ENABLE_VERDICT_SEAL:
         return False, None, None
 
+    norm_target = target.upper()
     total_played = len(diffs)
     remaining = target_games - total_played
     if total_played < 2 or remaining <= 0:
@@ -495,14 +512,32 @@ def check_pool_verdict_seal(
         observed = set()
         for tail in itertools.product(achievable, repeat=remaining):
             observed.add(_pool_final_decision(num_snakes, list(diffs) + list(tail)))
+
+        if norm_target == "IMPROVEMENT":
             if len(observed) > 1:
                 return False, None, None
-        verdict = observed.pop()
-        reason = (
-            f"Pool verdict sealed as {verdict} at game {total_played}/{target_games} "
-            f"(all remaining completions agree)."
-        )
-        return True, verdict, reason
+            verdict = observed.pop()
+            reason = (
+                f"Pool verdict sealed as {verdict} at game {total_played}/{target_games} "
+                f"(all remaining completions agree)."
+            )
+            return True, verdict, reason
+
+        # PARITY target: binary worse / not-worse outcome.
+        if observed == {"REVERT"}:
+            reason = (
+                f"Pool verdict sealed as WORSE at game {total_played}/{target_games} "
+                f"(every remaining completion regresses)."
+            )
+            return True, "REVERT", reason
+        if "REVERT" not in observed:
+            verdict = "KEEP" if observed == {"KEEP"} else "PARITY"
+            reason = (
+                f"Pool verdict sealed as NOT_WORSE at game {total_played}/{target_games} "
+                f"(equal or better is guaranteed; no completion regresses)."
+            )
+            return True, verdict, reason
+        return False, None, None
 
     min_diff = achievable[0]
     max_diff = achievable[-1]
@@ -548,12 +583,19 @@ def check_pool_verdict_seal(
     if not revert_impossible and se_min_lower > 1e-12:
         revert_impossible = (mean_min / se_min_lower) > -z_crit
 
-    if keep_impossible and revert_impossible:
-        reason = (
-            f"Pool verdict sealed as PARITY at game {total_played}/{target_games} "
-            f"(no completion can reach either confidence threshold). Confident no change."
-        )
-        return True, "PARITY", reason
+    if revert_impossible:
+        if norm_target == "PARITY":
+            reason = (
+                f"Pool verdict sealed as NOT_WORSE at game {total_played}/{target_games} "
+                f"(equal or better is guaranteed; no completion regresses)."
+            )
+            return True, "PARITY", reason
+        if keep_impossible:
+            reason = (
+                f"Pool verdict sealed as PARITY at game {total_played}/{target_games} "
+                f"(no completion can reach either confidence threshold). Confident no change."
+            )
+            return True, "PARITY", reason
 
     return False, None, None
 
@@ -3030,6 +3072,7 @@ def execute_pool_evaluation_round(
     seed_offset: int,
     dash_client: Optional[Any] = None,
     round_label: str = "Pool Gate",
+    target: str = "IMPROVEMENT",
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
     """
     Executes one round of paired games vs external pool snakes across all active modes using Common Random Numbers.
@@ -3105,6 +3148,7 @@ def execute_pool_evaluation_round(
                     num_snakes=num_snakes,
                     diffs=diffs_for_seal,
                     target_games=pool_games,
+                    target=target,
                 )
                 if is_sealed:
                     sealed_decision = sealed_dec
@@ -3487,6 +3531,7 @@ def run_pool_stage(
         seed_offset=42_000,
         dash_client=dash_client,
         round_label="Primary Pool Gate",
+        target=target,
     )
 
     round1_reverts = [m for m in round1_stats if m["decision"] == "REVERT"]
