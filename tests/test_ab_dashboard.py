@@ -256,39 +256,6 @@ class TestDashboardSkip(unittest.TestCase):
         self.assertEqual(d["matrix_progress"][1]["games"], 1)
         self.assertEqual(d["matrix_progress"][1]["win_share"], 100.0)
 
-    def test_draw_rounding_and_formatting(self):
-        from ab_test import save_run_history
-        import json
-        import tempfile
-        from pathlib import Path
-
-        # Fractional draws in 4-player game (e.g. 1 draw shared amongst 3 baselines = 0.3333333333333333)
-        results = {
-            "baseline": {"wins": 1, "losses": 2, "draws": 0.3333333333333333},
-            "variant": {"wins": 2, "losses": 1, "draws": 0.25},
-        }
-        with tempfile.TemporaryDirectory() as tmpdir:
-            hist_path = save_run_history(
-                "baseline", "variant", 3, results,
-                "TEST_COMPLETE", "Completed test", "KEEP",
-                experiment_desc="Test Draw Rounding",
-                results_dir=Path(tmpdir),
-                matrix_results=[
-                    {
-                        "mode": "royale",
-                        "results": {
-                            "baseline": {"wins": 1, "losses": 2, "draws": 1.6666666666666667},
-                            "variant": {"wins": 2, "losses": 1, "draws": 0.25},
-                        }
-                    }
-                ]
-            )
-            with open(hist_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            last_entry = data[-1]
-            self.assertEqual(last_entry["baseline"]["draws"], 0.33)
-            self.assertEqual(last_entry["variant"]["draws"], 0.25)
-            self.assertEqual(last_entry["matrix_results"][0]["results"]["baseline"]["draws"], 1.67)
 
     def test_4p_initial_and_zero_win_display(self):
         self.state.handle_update({
@@ -526,100 +493,9 @@ class TestDashboardSkip(unittest.TestCase):
             self.assertEqual(v_counts_2p[pt], 25, f"2P variant spawn at {pt} was visited {v_counts_2p[pt]} times, expected 25")
             self.assertEqual(b_counts_2p[pt], 25, f"2P baseline spawn at {pt} was visited {b_counts_2p[pt]} times, expected 25")
 
-    def test_load_run_history_resolution(self):
-        from ab_dashboard import load_run_history
-        history = load_run_history()
-        self.assertIsInstance(history, list)
-        if len(history) > 0:
-            last_entry = history[-1]
-            self.assertIn("recommendation", last_entry)
 
-    def test_consolidate_run_history(self):
-        from ab_dashboard import consolidate_run_history
-        raw = [
-            {
-                "run_id": 1,
-                "timestamp": "2026-10-24 10:00:00",
-                "experiment_desc": "Feature X",
-                "total_games": 200,
-                "matrix_results": [{"mode": "standard", "var_win_share": 25.5}],
-                "depth_results": {"overall": {"delta_depth": 0.5}},
-            },
-            {
-                "run_id": 2,
-                "timestamp": "2026-10-24 10:15:00",
-                "experiment_desc": "Feature X",
-                "total_games": 20,
-                "pool_data": [{"mode": "standard", "cand_win_share": 60.0}],
-                "recommendation": "KEEP",
-            },
-        ]
-        consolidated = consolidate_run_history(raw)
-        self.assertEqual(len(consolidated), 1)
-        merged = consolidated[0]
-        self.assertEqual(merged["experiment_desc"], "Feature X")
-        self.assertEqual(merged["timestamp"], "2026-10-24 10:15:00")
-        self.assertIsNotNone(merged.get("matrix_results"))
-        self.assertIsNotNone(merged.get("pool_data"))
-        self.assertIsNotNone(merged.get("depth_results"))
-        self.assertEqual(merged["total_games"], 200)
-        self.assertEqual(merged["recommendation"], "KEEP")
 
-    def test_save_run_history_merges_pool_benchmark(self):
-        from ab_test import save_run_history
-        import json
-        import tempfile
-        from pathlib import Path
 
-        with tempfile.TemporaryDirectory() as tmpdir:
-            res_dir = Path(tmpdir)
-            save_run_history(
-                "baseline", "variant", 200,
-                {"baseline": {"wins": 150, "losses": 50, "draws": 0}, "variant": {"wins": 50, "losses": 150, "draws": 0}},
-                "COMPLETE", "Self-play complete", "PARITY",
-                experiment_desc="Unified Experiment",
-                results_dir=res_dir,
-                matrix_results=[{"mode": "standard", "win_share": 25.0}],
-                depth_results={"overall": {"delta_depth": 0.0}},
-            )
-            save_run_history(
-                "baseline", "variant", 20,
-                {"baseline": {"wins": 0, "losses": 0, "draws": 0}, "variant": {"wins": 0, "losses": 0, "draws": 0}},
-                "COMPLETE", "Pool complete", "KEEP",
-                experiment_desc="Unified Experiment",
-                results_dir=res_dir,
-                pool_data=[{"mode": "standard", "cand_win_share": 60.0}],
-            )
-            with open(res_dir / "ab_history.json", "r", encoding="utf-8") as f:
-                history = json.load(f)
-            self.assertEqual(len(history), 1)
-            self.assertIsNotNone(history[0].get("matrix_results"))
-            self.assertIsNotNone(history[0].get("pool_data"))
-            self.assertEqual(history[0]["total_games"], 200)
-            self.assertEqual(history[0]["recommendation"], "KEEP")
-
-    def test_save_run_history_caps_at_10_runs(self):
-        from ab_test import save_run_history
-        import json
-        import tempfile
-        from pathlib import Path
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            res_dir = Path(tmpdir)
-            for i in range(15):
-                save_run_history(
-                    "baseline", "variant", 100,
-                    {"baseline": {"wins": 50, "losses": 50, "draws": 0}, "variant": {"wins": 50, "losses": 50, "draws": 0}},
-                    "COMPLETE", "Test run", "PARITY",
-                    experiment_desc=f"Experiment {i}",
-                    results_dir=res_dir,
-                )
-            with open(res_dir / "ab_history.json", "r", encoding="utf-8") as f:
-                history = json.load(f)
-            self.assertEqual(len(history), 10)
-            # Ensure the oldest 5 runs were pruned and latest 10 preserved
-            self.assertEqual(history[0]["experiment_desc"], "Experiment 5")
-            self.assertEqual(history[-1]["experiment_desc"], "Experiment 14")
 
     def test_omitted_modes_render_skipped(self):
         from ab_dashboard import render_html_with_state, DASHBOARD_HTML

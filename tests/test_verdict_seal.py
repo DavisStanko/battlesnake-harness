@@ -260,7 +260,7 @@ class TestReplayCheckSyntheticRuns(unittest.TestCase):
     """
     (2) Replay check over self-contained CSV game logs covering PARITY and IMPROVEMENT,
     and IMPROVEMENT targets in both 1v1 and 4P modes without depending on ephemeral
-    local ab_results/ab_history.json (capped to 10 runs).
+    local run-state files.
     """
 
     @staticmethod
