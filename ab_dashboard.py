@@ -875,6 +875,8 @@ def render_pool_modes_rows(pool_data: Optional[Dict[str, Any]], is_running: bool
         dur_text = format_duration(float(dur)) if (dur and float(dur) > 0 and not is_not_run) else "--"
 
         games_text = "--" if (is_omitted or is_not_run) else (f"{games} / {pm.get('max_games', 50)}" if games > 0 else "--")
+        if games > 0 and not is_omitted and not is_not_run and pm.get("verdict_sealed"):
+            games_text += " (sealed)"
 
         rows.append(f'''
                   <tr>
@@ -1893,6 +1895,7 @@ class DashboardState:
                 dur = payload.get("duration_sec")
                 c_mean = payload.get("cand_mean_pts")
                 b_mean = payload.get("base_mean_pts")
+                sealed = bool(payload.get("verdict_sealed"))
 
                 if getattr(self, "run_type", "self") == "pool" and self.matrix_progress:
                     for item in self.matrix_progress:
@@ -1917,6 +1920,7 @@ class DashboardState:
                                 item["base_games"] = base_games
                             if dur is not None:
                                 item["duration_sec"] = dur
+                            item["verdict_sealed"] = sealed
                 modes_dict = self.pool_data.setdefault("modes", {})
                 mode_entry = {
                     "cand_share": c_sh,
@@ -1940,6 +1944,7 @@ class DashboardState:
                     mode_entry["base_games"] = base_games
                 if dur is not None:
                     mode_entry["duration_sec"] = dur
+                mode_entry["verdict_sealed"] = sealed
                 modes_dict[m_mode] = mode_entry
                 self.pool_data["total_games"] = sum(int(m.get("games") or m.get("cand_games") or 0) for m in modes_dict.values())
                 mode_decs = [str(m.get("decision") or m.get("status") or "").upper() for m in modes_dict.values() if isinstance(m, dict)]

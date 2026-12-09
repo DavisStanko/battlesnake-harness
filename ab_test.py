@@ -32,12 +32,14 @@ import concurrent.futures
 import copy
 import csv
 from datetime import datetime
+import itertools
 import json
 import math
 import multiprocessing as mp
 import multiprocessing.pool
 import os
 from pathlib import Path
+import queue
 import random
 import re
 import requests
@@ -408,6 +410,152 @@ def check_verdict_seal(
         return True, sealed_decision, stop_reason, (round(z_min, 2), round(z_max, 2))
 
     return False, None, None, (round(z_min, 2), round(z_max, 2))
+
+
+def _pool_achievable_diffs(num_snakes: int) -> List[float]:
+    """Per-game paired score differences a pool matchup can produce."""
+    if num_snakes == 2:
+        return [-1.0, -0.5, 0.0, 0.5, 1.0]
+    return ACHIEVABLE_DIFFS_4P
+
+
+def _pool_diff_values(num_snakes: int, mode_results: Sequence[Dict[str, Any]]) -> List[float]:
+    """Extracts the per-game paired difference used by the pool gate verdict."""
+    if num_snakes == 4:
+        return [
+            float(r["cand"]["placement_pts"]) - float(r["base"]["placement_pts"])
+            for r in mode_results
+            if r["cand"].get("placement_pts") is not None and r["base"].get("placement_pts") is not None
+        ]
+    return [float(r["diff"]) for r in mode_results]
+
+
+def _pool_final_decision(num_snakes: int, diffs: Sequence[float]) -> str:
+    """Mirrors the final pool-gate decision rule for a complete diff sequence."""
+    n = len(diffs)
+    if n == 0:
+        return "PARITY"
+    mean = sum(diffs) / n
+    if n > 1:
+        var = sum((d - mean) ** 2 for d in diffs) / (n - 1)
+        se = math.sqrt(var / n)
+        if num_snakes == 4 and se < 1e-6 and abs(mean) > 1e-6:
+            se = math.sqrt((20.0 / 9.0) / n)
+    else:
+        se = 0.0
+    z = (mean / se) if se > 1e-6 else 0.0
+    if z >= Z_CRIT_KEEP and mean > 0:
+        return "KEEP"
+    if z <= -Z_CRIT_REGRESSION and mean < 0:
+        return "REVERT"
+    return "PARITY"
+
+
+def check_pool_verdict_seal(
+    num_snakes: int,
+    diffs: Sequence[float],
+    target_games: int,
+) -> Tuple[bool, Optional[str], Optional[str]]:
+    """
+    Returns whether the external pool-gate verdict is mathematically sealed for
+    every completion of the remaining games.
+
+    The pool gate decides with the paired t-statistic
+        z = mean(diffs) / (std(diffs) / sqrt(N))
+    using KEEP at z >= +1.645 (and mean > 0), REVERT at z <= -1.645 (and
+    mean < 0), and PARITY otherwise.
+
+    For the last few games every completion is enumerated exactly. Further out,
+    conservative bounds are used so a result is only sealed when it truly cannot
+    change:
+      * `mean_min`/`mean_max` are exact extremal means (all remaining games at
+        the best or worst achievable difference).
+      * `se_max` is the largest standard error over endpoint completions, which
+        upper-bounds the true standard error.
+      * `se_min_lower` is the variance of the observed games relaxed so the
+        remaining games may take any value; this lower-bounds the true
+        standard error.
+
+    Returns (is_sealed, sealed_verdict, stop_reason).
+    """
+    if not ENABLE_VERDICT_SEAL:
+        return False, None, None
+
+    total_played = len(diffs)
+    remaining = target_games - total_played
+    if total_played < 2 or remaining <= 0:
+        return False, None, None
+
+    achievable = _pool_achievable_diffs(num_snakes)
+
+    # Near the end the completion space is tiny, so check it exactly. This also
+    # handles degenerate sequences (e.g. all ties) that the relaxed bounds below
+    # cannot certify.
+    if remaining <= 3:
+        observed = set()
+        for tail in itertools.product(achievable, repeat=remaining):
+            observed.add(_pool_final_decision(num_snakes, list(diffs) + list(tail)))
+            if len(observed) > 1:
+                return False, None, None
+        verdict = observed.pop()
+        reason = (
+            f"Pool verdict sealed as {verdict} at game {total_played}/{target_games} "
+            f"(all remaining completions agree)."
+        )
+        return True, verdict, reason
+
+    min_diff = achievable[0]
+    max_diff = achievable[-1]
+
+    running_mean = sum(diffs) / total_played
+    ss_dev = sum((d - running_mean) ** 2 for d in diffs)
+    if ss_dev <= 1e-12:
+        # Zero observed variance makes the relaxed z bounds vacuous.
+        return False, None, None
+
+    _, _, mean_min, mean_max, _, se_max = compute_4p_verdict_bounds(
+        diffs,
+        target_games=target_games,
+        min_diff=min_diff,
+        max_diff=max_diff,
+        achievable_diffs=achievable,
+    )
+
+    se_min_lower = math.sqrt(ss_dev / ((target_games - 1) * target_games)) if target_games > 1 else 0.0
+
+    z_crit = Z_CRIT_KEEP
+
+    # A verdict is sealed only when even the least favorable completion keeps it.
+    if mean_min > 0 and se_max > 1e-9 and (mean_min / se_max) >= z_crit:
+        reason = (
+            f"Pool verdict sealed as KEEP at game {total_played}/{target_games} "
+            f"(even the weakest completion has z >= +{z_crit:.2f}). Confident improvement."
+        )
+        return True, "KEEP", reason
+
+    if mean_max < 0 and se_max > 1e-9 and (mean_max / se_max) <= -z_crit:
+        reason = (
+            f"Pool verdict sealed as REVERT at game {total_played}/{target_games} "
+            f"(even the strongest completion has z <= -{z_crit:.2f}). Confident regression."
+        )
+        return True, "REVERT", reason
+
+    # PARITY is sealed once no completion can reach either confidence threshold.
+    keep_impossible = mean_max <= 0
+    if not keep_impossible and se_min_lower > 1e-12:
+        keep_impossible = (mean_max / se_min_lower) < z_crit
+    revert_impossible = mean_min >= 0
+    if not revert_impossible and se_min_lower > 1e-12:
+        revert_impossible = (mean_min / se_min_lower) > -z_crit
+
+    if keep_impossible and revert_impossible:
+        reason = (
+            f"Pool verdict sealed as PARITY at game {total_played}/{target_games} "
+            f"(no completion can reach either confidence threshold). Confident no change."
+        )
+        return True, "PARITY", reason
+
+    return False, None, None
 
 
 def classify_max_games_outcome(
@@ -2915,6 +3063,59 @@ def execute_pool_evaluation_round(
         mode_results = []
         t_mode_start = time.perf_counter()
         worker_count = min(threads, len(tasks))
+        sealed_decision = None
+        sealed_reason = None
+
+        def record_result(res: Dict[str, Any]) -> bool:
+            """Records one completed game and returns True when the verdict is sealed."""
+            nonlocal sealed_decision, sealed_reason
+            mode_results.append(res)
+            opp_str = ", ".join(res["opponents"])
+            cand_res = res["cand"]
+            base_res = res["base"]
+            c_outcome = "WIN" if cand_res["won"] else ("DRAW" if cand_res["score"] > 0 else "LOSS")
+            b_outcome = "WIN" if base_res["won"] else ("DRAW" if base_res["score"] > 0 else "LOSS")
+            d_str = f"{res['diff']:+.1f}" if res["diff"] != 0 else " 0.0"
+            print(
+                f"  [Game {len(mode_results):2d}/{pool_games}] vs {opp_str:<22s} | "
+                f"Cand: {c_outcome:<4s} ({cand_res['turns']:3d}t) | "
+                f"Base: {b_outcome:<4s} ({base_res['turns']:3d}t) | Δ: {d_str}"
+            )
+            if dash_client is not None:
+                completed_games = len(mode_results)
+                if round_label == "Fresh-Seed Replication":
+                    completed_games += pool_games
+                dash_client.update_pool_game(
+                    game_num=completed_games,
+                    max_games=pool_games * 2 if round_label == "Fresh-Seed Replication" else pool_games,
+                    mode=m_mode,
+                    cand_score=cand_res["score"],
+                    base_score=base_res["score"],
+                    cand_won=bool(cand_res.get("won", False)),
+                    base_won=bool(base_res.get("won", False)),
+                    opponents=res["opponents"],
+                    turns=max(cand_res.get("turns", 0), base_res.get("turns", 0)),
+                    round_label=round_label,
+                    cand_placement_pts=cand_res.get("placement_pts"),
+                    base_placement_pts=base_res.get("placement_pts"),
+                )
+            if len(mode_results) >= 2:
+                diffs_for_seal = _pool_diff_values(num_snakes, mode_results)
+                is_sealed, sealed_dec, reason = check_pool_verdict_seal(
+                    num_snakes=num_snakes,
+                    diffs=diffs_for_seal,
+                    target_games=pool_games,
+                )
+                if is_sealed:
+                    sealed_decision = sealed_dec
+                    sealed_reason = reason
+                    print(
+                        f"  [Early Exit] {m_name} verdict sealed as {sealed_dec} at game "
+                        f"{len(mode_results)}/{pool_games}; skipping remaining games.",
+                        flush=True,
+                    )
+                    return True
+            return False
 
         if worker_count > 1:
             with mp.Pool(
@@ -2922,77 +3123,62 @@ def execute_pool_evaluation_round(
                 initializer=_pool_worker_init,
                 initargs=(pool_snakes, variant_module, baseline_module),
             ) as p:
-                for res in p.imap_unordered(_pool_worker_run, tasks, chunksize=1):
-                    mode_results.append(res)
-                    opp_str = ", ".join(res["opponents"])
-                    cand_res = res["cand"]
-                    base_res = res["base"]
-                    c_outcome = "WIN" if cand_res["won"] else ("DRAW" if cand_res["score"] > 0 else "LOSS")
-                    b_outcome = "WIN" if base_res["won"] else ("DRAW" if base_res["score"] > 0 else "LOSS")
-                    d_str = f"{res['diff']:+.1f}" if res["diff"] != 0 else " 0.0"
-                    print(
-                        f"  [Game {len(mode_results):2d}/{pool_games}] vs {opp_str:<22s} | "
-                        f"Cand: {c_outcome:<4s} ({cand_res['turns']:3d}t) | "
-                        f"Base: {b_outcome:<4s} ({base_res['turns']:3d}t) | Δ: {d_str}"
+                # Submit only a bounded window of games so a sealed verdict can
+                # actually stop the remaining games from being simulated. The
+                # callback queue lets games finish out of order without draining
+                # the whole task list up front.
+                result_queue: "queue.Queue[Any]" = queue.Queue()
+
+                def _on_done(result: Dict[str, Any]) -> None:
+                    result_queue.put(result)
+
+                def _on_error(exc: BaseException) -> None:
+                    result_queue.put(exc)
+
+                task_iter = iter(tasks)
+                in_flight = 0
+                for _ in range(worker_count):
+                    try:
+                        next_task = next(task_iter)
+                    except StopIteration:
+                        break
+                    p.apply_async(
+                        _pool_worker_run,
+                        (next_task,),
+                        callback=_on_done,
+                        error_callback=_on_error,
                     )
-                    if dash_client is not None:
-                        completed_games = len(mode_results)
-                        if round_label == "Fresh-Seed Replication":
-                            completed_games += pool_games
-                        dash_client.update_pool_game(
-                            game_num=completed_games,
-                            max_games=pool_games * 2 if round_label == "Fresh-Seed Replication" else pool_games,
-                            mode=m_mode,
-                            cand_score=cand_res["score"],
-                            base_score=base_res["score"],
-                            cand_won=bool(cand_res.get("won", False)),
-                            base_won=bool(base_res.get("won", False)),
-                            opponents=res["opponents"],
-                            turns=max(cand_res.get("turns", 0), base_res.get("turns", 0)),
-                            round_label=round_label,
-                            cand_placement_pts=cand_res.get("placement_pts"),
-                            base_placement_pts=base_res.get("placement_pts"),
-                        )
+                    in_flight += 1
+
+                while in_flight > 0:
+                    item = result_queue.get()
+                    in_flight -= 1
+                    if isinstance(item, BaseException):
+                        raise item
+                    if record_result(item):
+                        break
+                    try:
+                        next_task = next(task_iter)
+                    except StopIteration:
+                        continue
+                    p.apply_async(
+                        _pool_worker_run,
+                        (next_task,),
+                        callback=_on_done,
+                        error_callback=_on_error,
+                    )
+                    in_flight += 1
         else:
             _pool_worker_init(pool_snakes, variant_module, baseline_module)
             for task in tasks:
-                res = _pool_worker_run(task)
-                mode_results.append(res)
-                opp_str = ", ".join(res["opponents"])
-                cand_res = res["cand"]
-                base_res = res["base"]
-                c_outcome = "WIN" if cand_res["won"] else ("DRAW" if cand_res["score"] > 0 else "LOSS")
-                b_outcome = "WIN" if base_res["won"] else ("DRAW" if base_res["score"] > 0 else "LOSS")
-                d_str = f"{res['diff']:+.1f}" if res["diff"] != 0 else " 0.0"
-                print(
-                    f"  [Game {len(mode_results):2d}/{pool_games}] vs {opp_str:<22s} | "
-                    f"Cand: {c_outcome:<4s} ({cand_res['turns']:3d}t) | "
-                    f"Base: {b_outcome:<4s} ({base_res['turns']:3d}t) | Δ: {d_str}"
-                )
-                if dash_client is not None:
-                    completed_games = len(mode_results)
-                    if round_label == "Fresh-Seed Replication":
-                        completed_games += pool_games
-                    dash_client.update_pool_game(
-                        game_num=completed_games,
-                        max_games=pool_games * 2 if round_label == "Fresh-Seed Replication" else pool_games,
-                        mode=m_mode,
-                        cand_score=cand_res["score"],
-                        base_score=base_res["score"],
-                        cand_won=bool(cand_res.get("won", False)),
-                        base_won=bool(base_res.get("won", False)),
-                        opponents=res["opponents"],
-                        turns=max(cand_res.get("turns", 0), base_res.get("turns", 0)),
-                        round_label=round_label,
-                        cand_placement_pts=cand_res.get("placement_pts"),
-                        base_placement_pts=base_res.get("placement_pts"),
-                    )
+                if record_result(_pool_worker_run(task)):
+                    break
 
         mode_results.sort(key=lambda r: r["game_num"])
         N = len(mode_results)
         if N == 0:
             raise RuntimeError(f"FATAL: Pool evaluation failed for mode '{m_name}': 0 games were completed! Simulation aborted.")
-        if N < pool_games:
+        if N < pool_games and sealed_decision is None:
             raise RuntimeError(f"FATAL: Pool evaluation failed for mode '{m_name}': only {N}/{pool_games} games completed! Simulation aborted.")
 
         cand_total = sum(r["cand"]["score"] for r in mode_results)
@@ -3052,6 +3238,10 @@ def execute_pool_evaluation_round(
             decision = "PARITY"
             decision_desc = "Parity (within confidence band)"
 
+        if sealed_decision is not None:
+            decision = sealed_decision
+            decision_desc = "Verdict sealed early"
+
         t_mode_elapsed = time.perf_counter() - t_mode_start
         try:
             from ab_dashboard import append_mode_timing
@@ -3100,6 +3290,8 @@ def execute_pool_evaluation_round(
             "duration_sec": t_mode_elapsed,
             "cand_mean_pts": cand_mean_pts,
             "base_mean_pts": base_mean_pts,
+            "verdict_sealed": sealed_decision is not None,
+            "stop_reason": sealed_reason,
         })
 
         if dash_client is not None:
@@ -3119,6 +3311,8 @@ def execute_pool_evaluation_round(
                 round_label=round_label,
                 cand_mean_pts=cand_mean_pts,
                 base_mean_pts=base_mean_pts,
+                verdict_sealed=sealed_decision is not None,
+                stop_reason=sealed_reason,
             )
 
         cand_book_hits = sum(r["cand"].get("book_hits", 0) for r in mode_results)

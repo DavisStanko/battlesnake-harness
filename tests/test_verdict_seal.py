@@ -16,11 +16,15 @@ Acceptance criteria verified:
 
 import csv
 import io
+import random
 import unittest
 
 from battlesnake_harness.ab_test import (
+    ACHIEVABLE_DIFFS_4P,
+    _pool_final_decision,
     classify_max_games_outcome,
     check_verdict_seal,
+    check_pool_verdict_seal,
     compute_points_z_score,
     THRESHOLD_IMPROVEMENT,
     THRESHOLD_PARITY,
@@ -390,6 +394,71 @@ class TestReplayCheckSyntheticRuns(unittest.TestCase):
             total_games_saved += total_games - sealed_game
 
         self.assertGreater(total_games_saved, 0)
+
+
+class TestPoolVerdictSeal(unittest.TestCase):
+    """External pool gate seals each verdict once the remaining games cannot change it."""
+
+    def test_duel_parity_seals_with_one_game_left(self):
+        diffs = [1.0, -1.0] * 24 + [0.0]
+        is_sealed, decision, reason = check_pool_verdict_seal(
+            num_snakes=2, diffs=diffs, target_games=50
+        )
+        self.assertTrue(is_sealed)
+        self.assertEqual(decision, "PARITY")
+        self.assertIn("sealed as PARITY", reason)
+
+    def test_duel_revert_seals_early(self):
+        diffs = [-1.0] * 48 + [0.0]
+        is_sealed, decision, reason = check_pool_verdict_seal(
+            num_snakes=2, diffs=diffs, target_games=50
+        )
+        self.assertTrue(is_sealed)
+        self.assertEqual(decision, "REVERT")
+
+    def test_4p_keep_seals_with_one_game_left(self):
+        diffs = [3.0] * 49
+        is_sealed, decision, reason = check_pool_verdict_seal(
+            num_snakes=4, diffs=diffs, target_games=50
+        )
+        self.assertTrue(is_sealed)
+        self.assertEqual(decision, "KEEP")
+
+    def test_4p_parity_seals_with_one_game_left(self):
+        diffs = [3.0, -3.0] * 12 + [2.5, -2.5] * 12 + [0.0]
+        is_sealed, decision, reason = check_pool_verdict_seal(
+            num_snakes=4, diffs=diffs, target_games=50
+        )
+        self.assertTrue(is_sealed)
+        self.assertEqual(decision, "PARITY")
+
+    def test_unsealed_when_remaining_games_can_swing(self):
+        diffs = [1.0, -1.0] * 12 + [0.0]
+        is_sealed, decision, reason = check_pool_verdict_seal(
+            num_snakes=2, diffs=diffs, target_games=50
+        )
+        self.assertFalse(is_sealed)
+        self.assertIsNone(decision)
+        self.assertIsNone(reason)
+
+    def test_sealed_verdict_always_matches_full_run(self):
+        """A sealed prefix must agree with the verdict of every possible full run."""
+        rng = random.Random(20261209)
+        for num_snakes, achievable in (
+            (2, [-1.0, -0.5, 0.0, 0.5, 1.0]),
+            (4, ACHIEVABLE_DIFFS_4P),
+        ):
+            for _ in range(25):
+                full = [rng.choice(achievable) for _ in range(50)]
+                for n in range(2, 50):
+                    is_sealed, decision, _ = check_pool_verdict_seal(
+                        num_snakes=num_snakes,
+                        diffs=full[:n],
+                        target_games=50,
+                    )
+                    if is_sealed:
+                        self.assertEqual(decision, _pool_final_decision(num_snakes, full))
+                        break
 
 
 if __name__ == "__main__":
