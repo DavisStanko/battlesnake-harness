@@ -1505,6 +1505,119 @@ class DashboardState:
             base_name: {"wins": 0, "losses": 0, "draws": 0},
         }
 
+    def _seed_resume_aggregates(self, resume_state: Optional[Dict[str, Any]]) -> None:
+        """Seed the current mode with aggregates restored from a checkpoint.
+
+        This is a one-way feed from engine/checkpoint state into the dashboard.
+        Nothing seeded here is ever read back by the engine or its verdict logic.
+        """
+        if not isinstance(resume_state, dict):
+            return
+        try:
+            total = int(resume_state.get("total_played", 0) or 0)
+        except (TypeError, ValueError):
+            return
+        if total <= 0:
+            return
+        resume_mode = str(resume_state.get("mode", "") or "").strip().lower()
+        if resume_mode and resume_mode != str(self.game_mode).strip().lower():
+            return
+
+        results = resume_state.get("results") or {}
+        base_res = results.get(self.strategy_baseline) or results.get("baseline") or {}
+        var_res = results.get(self.strategy_variant) or results.get("variant") or {}
+        if not isinstance(base_res, dict):
+            base_res = {}
+        if not isinstance(var_res, dict):
+            var_res = {}
+
+        self.total_played = total
+        self.wins_baseline = base_res.get("wins", 0)
+        self.losses_baseline = base_res.get("losses", 0)
+        self.draws_baseline = base_res.get("draws", 0)
+        self.wins_variant = var_res.get("wins", 0)
+        self.losses_variant = var_res.get("losses", 0)
+        self.draws_variant = var_res.get("draws", 0)
+
+        snakes = resume_state.get("snakes_stats")
+        if isinstance(snakes, dict) and snakes:
+            self.snakes_stats = {
+                str(s_id): {
+                    "wins": s_data.get("wins", 0),
+                    "losses": s_data.get("losses", 0),
+                    "draws": s_data.get("draws", 0),
+                }
+                for s_id, s_data in snakes.items()
+                if isinstance(s_data, dict)
+            }
+            for s_id, res in ((self.strategy_variant, var_res), (self.strategy_baseline, base_res)):
+                if s_id not in self.snakes_stats:
+                    self.snakes_stats[s_id] = {
+                        "wins": res.get("wins", 0),
+                        "losses": res.get("losses", 0),
+                        "draws": res.get("draws", 0),
+                    }
+        else:
+            self.snakes_stats = self._init_snakes_stats(
+                self.num_snakes, self.strategy_variant, self.strategy_baseline
+            )
+            if self.strategy_variant in self.snakes_stats:
+                self.snakes_stats[self.strategy_variant].update(var_res)
+            if self.strategy_baseline in self.snakes_stats:
+                self.snakes_stats[self.strategy_baseline].update(base_res)
+
+        rows = resume_state.get("rows") or []
+        try:
+            total_pts = float(resume_state.get("total_var_placement_pts", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            total_pts = 0.0
+        if total_pts == 0.0:
+            total_pts = sum(
+                float(r.get("var_placement_pts", 0.0) or 0.0)
+                for r in rows
+                if isinstance(r, dict) and r.get("var_placement_pts") is not None
+            )
+        self.total_var_placement_pts = total_pts
+        if total_pts > 0.0:
+            self.cand_mean_pts = round(total_pts / total, 2)
+            self.base_mean_pts = round(2.0 - (self.cand_mean_pts / 3.0), 2)
+        else:
+            self.cand_mean_pts = None
+            self.base_mean_pts = None
+
+        draw_share = 1.0 / self.num_snakes if self.num_snakes else 0.5
+        var_pts = self.wins_variant + draw_share * self.draws_variant
+        var_ws = (var_pts / total * 100.0) if total else 0.0
+        for item in self.matrix_progress or []:
+            if str(item.get("mode", "")).strip().lower() == str(self.game_mode).strip().lower():
+                item["games"] = total
+                item["status"] = "RUNNING"
+                item["win_share"] = round(var_ws, 1)
+                if self.cand_mean_pts is not None:
+                    item["cand_mean_pts"] = self.cand_mean_pts
+                if self.base_mean_pts is not None:
+                    item["base_mean_pts"] = self.base_mean_pts
+                break
+
+        prior_elapsed = resume_state.get("mode_elapsed_seconds")
+        if prior_elapsed is None:
+            prior_elapsed = resume_state.get("elapsed_seconds")
+        try:
+            prior_elapsed = float(prior_elapsed) if prior_elapsed is not None else None
+        except (TypeError, ValueError):
+            prior_elapsed = None
+        if not prior_elapsed or prior_elapsed <= 0:
+            durations = [
+                float(r.get("duration_ms", 0.0) or 0.0)
+                for r in rows
+                if isinstance(r, dict)
+            ]
+            prior_elapsed = (sum(durations) / 1000.0) if any(d > 0 for d in durations) else None
+        if prior_elapsed and prior_elapsed > 0:
+            now = time.time()
+            self.start_time = now - prior_elapsed
+            self.last_game_time = now
+
     def touch(self):
         with self.lock:
             self.last_activity_time = time.time()
@@ -1658,6 +1771,7 @@ class DashboardState:
                     self.pool_current_mode_games = 0
                     self.pool_current_round_games = 0
                     self.pool_round_label = None
+                self._seed_resume_aggregates(payload.get("resume_state"))
                 self._last_desc = new_desc
                 self.end_time = None
                 self.csv_path = ""
@@ -6918,6 +7032,7 @@ class DashboardClient:
         target: Optional[str] = None,
         pool_enabled: bool = False,
         pool_games_per_mode: int = 50,
+        resume_state: Optional[Dict[str, Any]] = None,
     ):
         if not target:
             raise ValueError("Missing mandatory parameter: 'target'")
@@ -6945,6 +7060,8 @@ class DashboardClient:
             payload["suite_start_time"] = suite_start_time
         if matrix_progress is not None:
             payload["matrix_progress"] = matrix_progress
+        if resume_state is not None:
+            payload["resume_state"] = resume_state
         self.post_update(payload, sync=True)
 
     def update_matrix(self, matrix_progress: list):

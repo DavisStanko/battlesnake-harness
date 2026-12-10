@@ -146,6 +146,90 @@ class TestAbCheckpointResume(unittest.TestCase):
             remaining_game_nums = [t[0] for t in captured_tasks]
             self.assertEqual(remaining_game_nums, [3, 5])
 
+            # The dashboard init must receive the restored checkpoint state so it
+            # can seed the current-mode totals before the first new game arrives.
+            self.assertEqual(mock_dash.init_test.call_args.kwargs.get("resume_state"), prior_state)
+
+    @patch("ab_test.ensure_dashboard_running")
+    @patch("ab_test._run_single_mode_simulation")
+    @patch("ab_test.run_pool_stage")
+    @patch("ab_test.print_matrix_summary")
+    def test_resume_loads_pool_stage_into_dashboard(
+        self, mock_summary, mock_pool_stage, mock_sim, mock_dash_fn
+    ):
+        """A pool stage restored from checkpoint must be shown as completed, not QUEUED."""
+        mock_dash = MagicMock()
+        mock_dash_fn.return_value = mock_dash
+
+        completed_res = {
+            "mode": "duel",
+            "name": "Duel 1v1",
+            "num_snakes": 2,
+            "target_share": 50.0,
+            "total_played": 120,
+            "var_win_share": 52.0,
+            "var_avg_depth": 5.0,
+            "base_avg_depth": 5.0,
+            "z_score": 0.5,
+            "se_pct": 3.0,
+            "results": {
+                STRATEGY_BASELINE: {"wins": 58, "losses": 62, "draws": 0},
+                STRATEGY_VARIANT: {"wins": 62, "losses": 58, "draws": 0},
+            },
+            "snakes_stats": {},
+            "stop_type": "MAXIMUM_REACHED",
+            "stop_reason": "Parity confirmed",
+            "passed": True,
+            "decision": "PARITY",
+            "duration_sec": 10.0,
+            "csv_path": "fake.csv",
+        }
+
+        results_dir = self.temp_dir / "ab_results"
+        results_dir.mkdir(parents=True, exist_ok=True)
+        save_checkpoint(results_dir, {
+            "desc": "Test Pool Resume",
+            "modes": "duel",
+            "completed_modes": [completed_res],
+            "current_mode_state": None,
+            "pool_data": [{
+                "mode": "duel",
+                "name": "Duel 1v1",
+                "games": 40,
+                "max_games": 40,
+                "cand_games": 40,
+                "base_games": 40,
+                "cand_win_share": 52.0,
+                "base_win_share": 48.0,
+                "delta": 4.0,
+                "z_score": 1.7,
+                "decision": "KEEP",
+                "duration_sec": 80.0,
+                "cand_mean_pts": 1.8,
+                "base_mean_pts": 1.9,
+            }],
+        })
+
+        with patch("ab_test.PROJECT_ROOT", self.temp_dir):
+            run_ab_test_engine(
+                desc="Test Pool Resume",
+                modes="duel",
+                target="IMPROVEMENT",
+                skip_smoke=True,
+                resume=True,
+            )
+
+        mock_pool_stage.assert_not_called()
+        mock_sim.assert_not_called()
+        pool_calls = mock_dash.update_pool_mode.call_args_list
+        self.assertTrue(pool_calls)
+        duel_call = pool_calls[0].kwargs
+        self.assertEqual(duel_call["mode"], "duel")
+        self.assertEqual(duel_call["cand_share"], 52.0)
+        self.assertEqual(duel_call["base_share"], 48.0)
+        self.assertEqual(duel_call["decision"], "KEEP")
+        self.assertEqual(duel_call["games"], 40)
+
     @patch("ab_test.ensure_dashboard_running")
     @patch("ab_test.run_binary_smoke_test")
     @patch("ab_test._run_single_mode_simulation")
