@@ -3,6 +3,7 @@ test_dashboard_eta.py — Unit Tests for Multi-Mode Persistent ETA Calculation i
 """
 
 import json
+import os
 from pathlib import Path
 import tempfile
 import time
@@ -325,6 +326,32 @@ class TestDashboardETA(unittest.TestCase):
         self.assertEqual(d["mode_elapsed_seconds"], 0.0)
         self.assertIsNone(d["eta_seconds"])
         self.assertEqual(d["eta_breakdown"], [])
+
+
+    def test_mode_timer_waits_for_first_game(self):
+        """
+        The overall suite timer starts with the run, but the per-mode timer must
+        stay at zero until the first game of that mode actually completes.
+        """
+        state = DashboardState()
+        suite_start = time.time() - 10.0
+        state.handle_update({
+            "action": "init",
+            "target": "PARITY",
+            "pid": os.getpid(),
+            "run_type": "self",
+            "game_mode": "constrictor",
+            "num_snakes": 4,
+            "suite_start_time": suite_start,
+        })
+        before = state.to_dict()
+        self.assertGreaterEqual(before["elapsed_seconds"], 8.0)
+        self.assertEqual(before["mode_elapsed_seconds"], 0.0)
+
+        state.update_game(1, 301, "variant")
+        after = state.to_dict()
+        self.assertGreaterEqual(after["elapsed_seconds"], 8.0)
+        self.assertLess(after["mode_elapsed_seconds"], 2.0)
 
 
     def test_rate_gpm_unit_rule(self):

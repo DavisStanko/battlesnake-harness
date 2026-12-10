@@ -2664,7 +2664,7 @@ def run_ab_test_engine(
             target_win_share=active_matrix[0]["target_share"] if active_matrix else 25.0,
             matrix_progress=init_matrix_progress,
             suite_start_time=t_suite_start,
-            run_type="self",
+            run_type="pool" if target in ("PARITY", "IMPROVEMENT") else "self",
             target=target,
             pool_enabled=target in ("PARITY", "IMPROVEMENT"),
             pool_games_per_mode=pool_games,
