@@ -17,5 +17,5 @@ jobs:
         run: |
           gh api "repos/DavisStanko/battlesnake/dispatches" \
             -f event_type=submodule-updated \
-            -f "client_payload[submodule]=battlesnake-harness" \
+            -f "client_payload[submodule]=battlesnake_harness" \
             -f "client_payload[sha]=${{ github.sha }}"
