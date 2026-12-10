@@ -208,6 +208,8 @@ class TestDashboardSkip(unittest.TestCase):
         self.state.handle_update({
             "action": "init",
             "target": "PARITY",
+            "pid": os.getpid(),
+            "game_mode": "constrictor",
             "num_snakes": 4,
             "strategy_variant": "variant",
             "strategy_baseline": "baseline",
@@ -447,8 +449,8 @@ class TestDashboardSkip(unittest.TestCase):
         self.assertEqual(d["status"], "FINISHED")
 
     def test_matrix_chip_running_status_fallback(self):
-        # When a mode starts and matrix_progress was sent with status PENDING,
-        # to_dict() dynamically sets status to RUNNING for the active mode.
+        # Before any game is recorded the active mode must stay queued; startup
+        # work is not a game, so it must not look like the mode is running.
         matrix_prog = [
             {"mode": "duel", "name": "Duel 1v1", "status": "PENDING", "win_share": 0.0, "games": 0},
             {"mode": "standard", "name": "Standard 4P", "status": "PENDING", "win_share": 0.0, "games": 0},
@@ -456,9 +458,18 @@ class TestDashboardSkip(unittest.TestCase):
         self.state.handle_update({
             "action": "init",
             "target": "PARITY",
+            "pid": os.getpid(),
             "game_mode": "duel",
+            "num_snakes": 2,
             "matrix_progress": matrix_prog,
         })
+        d = self.state.to_dict()
+        duel_item = next(m for m in d["matrix_progress"] if m["mode"] == "duel")
+        self.assertEqual(duel_item["status"], "PENDING")
+
+        # Once the first game is recorded, to_dict() marks the active mode as
+        # RUNNING even when the matrix_progress snapshot was sent as PENDING.
+        self.state.update_game(1, 201, "variant")
         d = self.state.to_dict()
         duel_item = next(m for m in d["matrix_progress"] if m["mode"] == "duel")
         self.assertEqual(duel_item["status"], "RUNNING")
