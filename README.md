@@ -48,6 +48,8 @@ Both stages stop simulating a mode as soon as the remaining games cannot change 
 - **IMPROVEMENT**: stop when the full per-mode verdict (`KEEP`, `REVERT`, or `PARITY`) is locked for every possible completion of the remaining games.
 - **PARITY**: stop when the binary outcome is locked — the mode is either guaranteed `REVERT` (worse), or guaranteed not-worse (`KEEP` or `PARITY`). A mode that can still finish equal or better, but cannot regress, stops early.
 
+For IMPROVEMENT runs, once any mode (pool or self-play) has confirmed `KEEP`, the improvement requirement is already satisfied. Remaining modes then switch to the PARITY binary rule and only wait to rule out a regression.
+
 Verdicts are checked after every completed game. The final three games are enumerated exactly; earlier games use conservative paired-$z$ bounds. When a pool mode seals, the dashboard shows `N / M (sealed)` instead of waiting for the full sample budget.
 
 ## Targets & Acceptance
