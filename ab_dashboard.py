@@ -1680,6 +1680,26 @@ class DashboardState:
                         games = running[0].get("total_played", 0)
                     self.total_played = int(games or 0)
                     self.last_game_time = time.time()
+            elif action == "start_mode":
+                now = time.time()
+                mode = payload.get("mode")
+                if mode:
+                    mode = str(mode).strip().lower()
+                    if mode != str(self.game_mode).strip().lower():
+                        self.game_mode = mode
+                        self.total_played = 0
+                self.start_time = now
+                self.status = "RUNNING"
+                self.stop_type = "IN_PROGRESS"
+                self.stop_reason = ""
+                self.mode_start_time = now
+                if getattr(self, "run_type", "self") == "pool":
+                    self.pool_mode_start_time = now
+                    self.pool_current_mode_games = 0
+                    self.pool_current_round_games = 0
+                    round_label = payload.get("round_label")
+                    if round_label:
+                        self.pool_round_label = str(round_label)
             elif action == "update_game":
                 if self.status in ("DISCONNECTED", "IDLE"):
                     self.status = "RUNNING"
@@ -2429,6 +2449,7 @@ class DashboardState:
                     if getattr(self, "run_type", "self") == "pool"
                     else played
                 )
+                mode_started = getattr(self, "mode_start_time", None) is not None
                 for item in self.matrix_progress:
                     item_copy = dict(item)
                     is_active_mode = (
@@ -2436,11 +2457,11 @@ class DashboardState:
                         and self.status == "RUNNING"
                         and item_copy.get("status") not in ("PASSED", "PARITY", "FAILED", "SKIPPED")
                     )
-                    if is_active_mode and current_mode_games > 0:
+                    if is_active_mode and mode_started:
                         item_copy["status"] = "RUNNING"
                         item_copy["win_share"] = round(var_ws, 1)
                         item_copy["games"] = current_mode_games
-                    elif item_copy.get("status") == "RUNNING" and current_mode_games == 0:
+                    elif item_copy.get("status") == "RUNNING" and not mode_started:
                         item_copy["status"] = "PENDING"
                     live_matrix_progress.append(item_copy)
 
@@ -2604,6 +2625,11 @@ class DashboardState:
                 "stop_type": self.stop_type,
                 "stop_reason": self.stop_reason,
                 "runner_alive": (self.status == "RUNNING" and (self.active_pid is not None or self.total_played > 0)),
+                "mode_active": bool(
+                    self.status == "RUNNING"
+                    and getattr(self, "mode_start_time", None) is not None
+                    and getattr(self, "run_type", "self") in ("self", "pool")
+                ),
                 "last_game_time": getattr(self, "last_game_time", self.start_time),
                 "skip_requested": self.skip_requested,
                 "active_pid": self.active_pid,
@@ -4218,6 +4244,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     isRunning: false,
     runType: 'self',
     activeModeKey: null,
+    modeActive: false,
 
     // Monotonic anchor: client timestamp corresponding to suite start (t=0)
     suiteStartMs: null,
@@ -4254,8 +4281,11 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       const prevPlayed = Number(this.lastSeenPlayed) || 0;
       const currentPlayed = Number(data.total_played) || 0;
       const firstGame = currentPlayed > 0 && prevPlayed === 0;
+      const newModeActive = (data.mode_active === true);
+      const modeStarted = newModeActive && !this.modeActive;
       this.isRunning = running;
       this.runType = newRunType;
+      this.modeActive = newModeActive;
 
       const newMode = data.game_mode ? String(data.game_mode).toLowerCase() : null;
       const modeChanged = (newMode !== this.activeModeKey);
@@ -4313,8 +4343,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
           this.lastRenderedSuiteSec = clientSuiteSec;
         }
 
-        // Lock mode offset when mode changes, the stage changes, or the first game starts
-        if (modeChanged || runTypeChanged || firstGame || !wasRunning) {
+        // Lock mode offset when mode changes, the stage changes, or the mode starts
+        if (modeChanged || runTypeChanged || modeStarted || firstGame || !wasRunning) {
           this.modeStartOffsetSec = Math.max(0, Math.round(rawSuiteSec - rawModeSec));
         }
 
@@ -4355,6 +4385,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         this.modeEtaTargets = {};
         this.lastRenderedSuiteSec = null;
         this.lastSeenPlayed = null;
+        this.modeActive = false;
       }
 
       // Re-render immediately only on state transition or mode switch
@@ -4899,7 +4930,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         const modeKey = bm.mode.toLowerCase();
         const md = modeDataMap[modeKey] || {};
         const m = modeMap[modeKey] || {};
-        const isCurrentActive = isPoolRunning && (activeModeClean === modeKey) && (Number(data.current_mode_played) || 0) > 0;
+        const isCurrentActive = isPoolRunning && (activeModeClean === modeKey) && (data.mode_active === true || (Number(data.current_mode_played) || 0) > 0);
 
         const isOmitted = (configuredModes.size > 0 && !configuredModes.has(modeKey));
         const isExplicitSkipped = (m.status === 'SKIPPED' || md.status === 'SKIPPED' || m.decision === 'SKIPPED' || md.decision === 'SKIPPED');
@@ -5414,7 +5445,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     const rowsHtml = baseModes.map((bm) => {
       const modeKey = bm.mode;
       const m = modeMap[modeKey] || {};
-      const isCurrentActive = isSelfRunning && (activeModeClean === modeKey) && played > 0;
+      const isCurrentActive = isSelfRunning && (activeModeClean === modeKey) && (data.mode_active === true || played > 0);
       const gamesVal = isCurrentActive ? played : (m.games != null ? m.games : (m.total_played != null ? m.total_played : 0));
 
       const configuredModes = deriveConfiguredModes(data);
@@ -5605,7 +5636,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       const isSkipped = isOmitted || (m.status === 'SKIPPED' || m.decision === 'SKIPPED');
       if (!isSkipped) {
         matrixModesCount++;
-        const isCurrentActive = isSelfRunning && (activeModeClean === modeKey) && played > 0;
+        const isCurrentActive = isSelfRunning && (activeModeClean === modeKey) && (data.mode_active === true || played > 0);
         const gamesVal = isCurrentActive ? played : (m.games != null ? m.games : (m.total_played != null ? m.total_played : 0));
         const isCompleted = ['BETTER', 'EQUAL', 'WORSE', 'PASSED', 'PARITY', 'FAILED', 'KEEP', 'REVERT'].includes(m.status || m.decision) && gamesVal > 0;
         const maxGames = isCompleted ? gamesVal : (m.max_games || bm.max_games || 200);
@@ -5958,7 +5989,7 @@ def render_html_with_state(template_html: str, data: Optional[Dict[str, Any]] = 
     for bm in base_modes:
         mkey = bm["mode"]
         m = mode_map.get(mkey, {})
-        is_curr = (is_running and game_mode == mkey and run_type == "self" and played > 0)
+        is_curr = (is_running and game_mode == mkey and run_type == "self" and (data.get("mode_active", played > 0) or played > 0))
         is_omitted = (len(active_modes) > 0 and (mkey not in active_modes)) if active_modes else (has_matrix and (mkey not in mode_map))
         is_skipped = is_omitted or (m.get("status") == "SKIPPED") or (m.get("decision") == "SKIPPED")
 
@@ -6921,6 +6952,14 @@ class DashboardClient:
             "action": "update_matrix",
             "matrix_progress": matrix_progress,
         }, sync=True)
+
+    def start_mode(self, mode: Optional[str] = None, round_label: Optional[str] = None):
+        payload = {"action": "start_mode"}
+        if mode:
+            payload["mode"] = mode
+        if round_label:
+            payload["round_label"] = round_label
+        self.post_update(payload, sync=True)
 
     def update_game(
         self,

@@ -2065,6 +2065,7 @@ def _run_single_mode_simulation(
         active_pool = pool
 
     try:
+        dash_client.start_mode(mode)
         iterator = active_pool.imap_unordered(_worker_wrapper, task_args, chunksize=1)
         last_skip_check = time.time()
         try:
@@ -3197,6 +3198,9 @@ def execute_pool_evaluation_round(
                 def _on_error(exc: BaseException) -> None:
                     result_queue.put(exc)
 
+                if dash_client is not None:
+                    dash_client.start_mode(m_mode, round_label=round_label)
+
                 task_iter = iter(tasks)
                 in_flight = 0
                 for _ in range(worker_count):
@@ -3232,6 +3236,8 @@ def execute_pool_evaluation_round(
                     in_flight += 1
         else:
             _pool_worker_init(pool_snakes, variant_module, baseline_module)
+            if dash_client is not None:
+                dash_client.start_mode(m_mode, round_label=round_label)
             for task in tasks:
                 if record_result(_pool_worker_run(task)):
                     break

@@ -331,7 +331,8 @@ class TestDashboardETA(unittest.TestCase):
     def test_mode_timer_waits_for_first_game(self):
         """
         The overall suite timer starts with the run, but the per-mode timer must
-        stay at zero until the first game of that mode actually completes.
+        stay at zero until the mode starts. Once the mode starts it ticks during
+        the first game instead of waiting for that game to finish.
         """
         state = DashboardState()
         suite_start = time.time() - 10.0
@@ -347,11 +348,21 @@ class TestDashboardETA(unittest.TestCase):
         before = state.to_dict()
         self.assertGreaterEqual(before["elapsed_seconds"], 8.0)
         self.assertEqual(before["mode_elapsed_seconds"], 0.0)
+        self.assertFalse(before["mode_active"])
+
+        state.handle_update({"action": "start_mode", "mode": "constrictor"})
+        started = state.to_dict()
+        self.assertGreaterEqual(started["elapsed_seconds"], 8.0)
+        self.assertLess(started["mode_elapsed_seconds"], 2.0)
+        self.assertTrue(started["mode_active"])
+
+        state.mode_start_time -= 5.0
+        ticking = state.to_dict()
+        self.assertGreaterEqual(ticking["mode_elapsed_seconds"], 4.5)
 
         state.update_game(1, 301, "variant")
         after = state.to_dict()
-        self.assertGreaterEqual(after["elapsed_seconds"], 8.0)
-        self.assertLess(after["mode_elapsed_seconds"], 2.0)
+        self.assertGreaterEqual(after["mode_elapsed_seconds"], 4.5)
 
 
     def test_rate_gpm_unit_rule(self):
