@@ -649,6 +649,87 @@ class TestDashboardSkip(unittest.TestCase):
         self.assertIn("constrictor", p_data.get("modes", {}))
         self.assertEqual(p_data["modes"]["constrictor"]["games"], 40)
 
+    def test_init_with_resume_state_seeds_current_mode_aggregates(self):
+        resume_state = {
+            "mode": "duel",
+            "mode_name": "Duel 1v1",
+            "total_played": 120,
+            "results": {
+                "baseline": {"wins": 50, "losses": 60, "draws": 10},
+                "variant": {"wins": 60, "losses": 50, "draws": 10},
+            },
+            "snakes_stats": {
+                "baseline": {"wins": 50, "losses": 60, "draws": 10},
+                "variant": {"wins": 60, "losses": 50, "draws": 10},
+            },
+            "rows": [{"game": i, "var_placement_pts": 2.0} for i in range(1, 121)],
+            "total_var_placement_pts": 240.0,
+            "elapsed_seconds": 600.0,
+        }
+        self.state.handle_update({
+            "action": "init",
+            "target": "PARITY",
+            "run_type": "self",
+            "experiment_desc": "Resume Seed Test",
+            "strategy_baseline": "baseline",
+            "strategy_variant": "variant",
+            "min_games": 30,
+            "max_games": 200,
+            "check_interval": 1,
+            "early_stop_high": 60.0,
+            "early_stop_low": 40.0,
+            "threads": 2,
+            "game_mode": "duel",
+            "num_snakes": 2,
+            "target_win_share": 50.0,
+            "matrix_progress": [
+                {"mode": "duel", "name": "Duel 1v1", "status": "RUNNING", "games": 0, "max_games": 200},
+            ],
+            "resume_state": resume_state,
+        })
+        d = self.state.to_dict()
+        self.assertEqual(d["total_played"], 120)
+        self.assertEqual(d["baseline"]["wins"], 50)
+        self.assertEqual(d["variant"]["wins"], 60)
+        self.assertEqual(d["snakes_stats"]["variant"]["wins"], 60)
+        self.assertEqual(d["variant"]["cand_mean_pts"], 2.0)
+        self.assertEqual(d["matrix_progress"][0]["games"], 120)
+
+        remaining = next(
+            item for item in d["eta_breakdown"]
+            if item.get("mode") == "duel"
+        )
+        self.assertEqual(remaining["games_left"], 80)
+
+        self.state.handle_update({
+            "action": "update_game",
+            "game_num": 121,
+            "seed": 1,
+            "winner": "variant",
+        })
+        d = self.state.to_dict()
+        self.assertEqual(d["total_played"], 121)
+        self.assertEqual(d["variant"]["wins"], 61)
+        self.assertEqual(d["baseline"]["losses"], 61)
+
+    def test_fresh_init_does_not_seed_resume_aggregates(self):
+        self.state.handle_update({
+            "action": "init",
+            "target": "PARITY",
+            "run_type": "self",
+            "experiment_desc": "Fresh Run",
+            "strategy_baseline": "baseline",
+            "strategy_variant": "variant",
+            "game_mode": "duel",
+            "num_snakes": 2,
+            "matrix_progress": [
+                {"mode": "duel", "name": "Duel 1v1", "status": "RUNNING", "games": 0, "max_games": 200},
+            ],
+        })
+        d = self.state.to_dict()
+        self.assertEqual(d["total_played"], 0)
+        self.assertEqual(d["variant"]["wins"], 0)
+        self.assertEqual(d["matrix_progress"][0]["games"], 0)
 
     def test_cumulative_suite_metrics_when_pool_starts(self):
         """

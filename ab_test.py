@@ -2011,6 +2011,7 @@ def _run_single_mode_simulation(
         suite_start_time=suite_start_time,
         pool_enabled=target in ("PARITY", "IMPROVEMENT"),
         pool_games_per_mode=pool_games,
+        resume_state=resume_mode_state,
     )
 
     if resume_mode_state and resume_mode_state.get("mode") == mode and resume_mode_state.get("total_played", 0) > 0:
@@ -2023,6 +2024,16 @@ def _run_single_mode_simulation(
         total_var_placement_pts = float(resume_mode_state.get("total_var_placement_pts", 0.0))
         if total_var_placement_pts == 0.0 and rows:
             total_var_placement_pts = sum(float(r.get("var_placement_pts", 0.0)) for r in rows if r.get("var_placement_pts") is not None)
+        try:
+            prior_mode_elapsed = float(resume_mode_state.get("elapsed_seconds", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            prior_mode_elapsed = 0.0
+        if prior_mode_elapsed <= 0.0 and rows:
+            prior_mode_elapsed = sum(
+                float(r.get("duration_ms", 0.0) or 0.0)
+                for r in rows
+                if isinstance(r, dict)
+            ) / 1000.0
         completed_games = {r["game"] for r in rows}
         if completed_games:
             remaining_games = [i for i in range(1, max_games + 1) if i not in completed_games]
@@ -2038,6 +2049,7 @@ def _run_single_mode_simulation(
         total_var_depth = 0.0
         total_base_depth = 0.0
         total_var_placement_pts = 0.0
+        prior_mode_elapsed = 0.0
         rows = []
         snakes_stats = {
             STRATEGY_VARIANT: {"wins": 0, "losses": 0, "draws": 0},
@@ -2205,6 +2217,7 @@ def _run_single_mode_simulation(
                         total_base_depth=total_base_depth,
                         total_var_placement_pts=total_var_placement_pts,
                         csv_path=str(csv_path),
+                        elapsed_seconds=prior_mode_elapsed + (time.perf_counter() - t_start),
                     )
 
                 # Continuous verdict-sealing early stop check
@@ -2329,6 +2342,7 @@ def _run_single_mode_simulation(
                     total_base_depth=total_base_depth,
                     total_var_placement_pts=total_var_placement_pts,
                     csv_path=str(csv_path),
+                    elapsed_seconds=prior_mode_elapsed + (time.perf_counter() - t_start),
                 )
             active_pool.terminate()
             active_pool.join()
@@ -2721,6 +2735,7 @@ def run_ab_test_engine(
         total_base_depth: float,
         total_var_placement_pts: float = 0.0,
         csv_path: str = "",
+        elapsed_seconds: float = 0.0,
     ) -> None:
         checkpoint_data["current_mode_state"] = {
             "mode": mode,
@@ -2733,6 +2748,7 @@ def run_ab_test_engine(
             "total_base_depth": total_base_depth,
             "total_var_placement_pts": total_var_placement_pts,
             "csv_path": csv_path,
+            "elapsed_seconds": elapsed_seconds,
         }
         save_checkpoint(results_dir, checkpoint_data)
 
@@ -2751,6 +2767,30 @@ def run_ab_test_engine(
             "stop_reason": "Loaded from checkpoint",
             "pool_data": pool_data,
         }
+        if isinstance(pool_data, dict):
+            loaded_pool_items = pool_data.get("mode_results") or list((pool_data.get("modes") or {}).values())
+        else:
+            loaded_pool_items = pool_data
+        for item in loaded_pool_items or []:
+            if not isinstance(item, dict) or not item.get("mode"):
+                continue
+            games = item.get("games", item.get("cand_games", 0)) or 0
+            dash_client.update_pool_mode(
+                mode=str(item["mode"]).lower(),
+                cand_share=item.get("cand_win_share", item.get("cand_share", 0.0)),
+                base_share=item.get("base_win_share", item.get("base_share", 0.0)),
+                delta=item.get("delta", 0.0),
+                z_score=item.get("z_score", 0.0),
+                decision=item.get("decision") or item.get("status") or "PARITY",
+                games=games,
+                max_games=item.get("max_games", pool_games * 2),
+                cand_games=item.get("cand_games", games),
+                base_games=item.get("base_games", games),
+                duration_sec=item.get("duration_sec"),
+                cand_mean_pts=item.get("cand_mean_pts"),
+                base_mean_pts=item.get("base_mean_pts"),
+                verdict_sealed=bool(item.get("verdict_sealed")),
+            )
     else:
         print("\n[1/2] Executing Stage 1 External Pool Evaluation Gate (Fast Anti-Regression Filter)...")
         pool_config_file = pool if pool is not None else DEFAULT_POOL_CONFIG_PATH
