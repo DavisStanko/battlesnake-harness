@@ -30,8 +30,6 @@ Usage:
 import argparse
 import concurrent.futures
 import copy
-import csv
-from datetime import datetime
 import itertools
 import json
 import math
@@ -1742,44 +1740,6 @@ def run_binary_smoke_test(
         kill_servers(proc_base, proc_var)
 
 
-# ── Checkpoint Persistence & Resumption ──────────────────────────────────────
-
-CHECKPOINT_FILE_NAME = ".active_checkpoint.json"
-
-
-def get_checkpoint_path(results_dir: Path) -> Path:
-    return results_dir / CHECKPOINT_FILE_NAME
-
-
-def load_checkpoint(results_dir: Path) -> Optional[Dict[str, Any]]:
-    path = get_checkpoint_path(results_dir)
-    if not path.is_file():
-        return None
-    with path.open("r", encoding="utf-8") as f:
-        data = json.load(f)
-    if isinstance(data, dict):
-        return data
-    return None
-
-
-def save_checkpoint(results_dir: Path, data: Dict[str, Any]) -> None:
-    results_dir.mkdir(parents=True, exist_ok=True)
-    path = get_checkpoint_path(results_dir)
-    tmp_path = path.with_suffix(".json.tmp")
-    with tmp_path.open("w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, default=str)
-    tmp_path.replace(path)
-
-
-def clear_checkpoint(results_dir: Path) -> None:
-    path = get_checkpoint_path(results_dir)
-    if path.is_file():
-        path.unlink()
-    tmp_path = path.with_suffix(".json.tmp")
-    if tmp_path.is_file():
-        tmp_path.unlink()
-
-
 def print_summary(
     total_games: int,
     results: dict,
@@ -1971,10 +1931,7 @@ def _run_single_mode_simulation(
     target: str,
     threads: int = THREADS,
     matrix_progress: Optional[List[dict]] = None,
-    results_dir: Optional[Path] = None,
     base_seed: int = 42_000,
-    resume_mode_state: Optional[Dict[str, Any]] = None,
-    checkpoint_callback: Optional[Any] = None,
     pool: Optional[mp.pool.Pool] = None,
     suite_start_time: Optional[float] = None,
     pool_games: int = DEFAULT_POOL_GAMES,
@@ -1985,12 +1942,6 @@ def _run_single_mode_simulation(
     # Once any prior mode has proven an improvement, this mode only needs to
     # avoid regression; use the binary PARITY seal from here on.
     seal_target = "PARITY" if target.upper() == "IMPROVEMENT" and improvement_already_confirmed else target
-    if results_dir is None:
-        results_dir = PROJECT_ROOT / "ab_results"
-    results_dir.mkdir(parents=True, exist_ok=True)
-    timestamp_str = datetime.now().strftime("%Y%m%d_%H%M%S")
-    csv_path = results_dir / f"ab_test_{mode}_{timestamp_str}.csv"
-
     print(f"  --> Running {mode_name} ({num_snakes} snakes, up to {max_games} games)...")
 
     dash_client.init_test(
@@ -2011,55 +1962,23 @@ def _run_single_mode_simulation(
         suite_start_time=suite_start_time,
         pool_enabled=target in ("PARITY", "IMPROVEMENT"),
         pool_games_per_mode=pool_games,
-        resume_state=resume_mode_state,
     )
 
-    if resume_mode_state and resume_mode_state.get("mode") == mode and resume_mode_state.get("total_played", 0) > 0:
-        total_played = resume_mode_state["total_played"]
-        results = copy.deepcopy(resume_mode_state["results"])
-        snakes_stats = copy.deepcopy(resume_mode_state["snakes_stats"])
-        rows = list(resume_mode_state.get("rows", []))
-        total_var_depth = float(resume_mode_state.get("total_var_depth", 0.0))
-        total_base_depth = float(resume_mode_state.get("total_base_depth", 0.0))
-        total_var_placement_pts = float(resume_mode_state.get("total_var_placement_pts", 0.0))
-        if total_var_placement_pts == 0.0 and rows:
-            total_var_placement_pts = sum(float(r.get("var_placement_pts", 0.0)) for r in rows if r.get("var_placement_pts") is not None)
-        try:
-            prior_mode_elapsed = float(resume_mode_state.get("elapsed_seconds", 0.0) or 0.0)
-        except (TypeError, ValueError):
-            prior_mode_elapsed = 0.0
-        if prior_mode_elapsed <= 0.0 and rows:
-            prior_mode_elapsed = sum(
-                float(r.get("duration_ms", 0.0) or 0.0)
-                for r in rows
-                if isinstance(r, dict)
-            ) / 1000.0
-        completed_games = {r["game"] for r in rows}
-        if completed_games:
-            remaining_games = [i for i in range(1, max_games + 1) if i not in completed_games]
-        else:
-            remaining_games = [i for i in range(total_played + 1, max_games + 1)]
-        task_args = [(i, base_seed + i, mode) for i in remaining_games]
-        var_w = snakes_stats.get(STRATEGY_VARIANT, {}).get("wins", 0)
-        print(f"  [Resume] Resuming {mode_name} with {len(remaining_games)} games remaining ({total_played} prior games restored, {var_w} variant wins)...")
-        if resume_mode_state.get("csv_path") and Path(resume_mode_state["csv_path"]).parent.exists():
-            csv_path = Path(resume_mode_state["csv_path"])
-    else:
-        total_played = 0
-        total_var_depth = 0.0
-        total_base_depth = 0.0
-        total_var_placement_pts = 0.0
-        prior_mode_elapsed = 0.0
-        rows = []
-        snakes_stats = {
-            STRATEGY_VARIANT: {"wins": 0, "losses": 0, "draws": 0},
-            STRATEGY_BASELINE: {"wins": 0, "losses": 0, "draws": 0},
-        }
-        results = {
-            STRATEGY_BASELINE: {"wins": 0, "losses": 0, "draws": 0},
-            STRATEGY_VARIANT: {"wins": 0, "losses": 0, "draws": 0},
-        }
-        task_args = [(i, base_seed + i, mode) for i in range(1, max_games + 1)]
+    total_played = 0
+    total_var_depth = 0.0
+    total_base_depth = 0.0
+    total_var_placement_pts = 0.0
+    prior_mode_elapsed = 0.0
+    rows = []
+    snakes_stats = {
+        STRATEGY_VARIANT: {"wins": 0, "losses": 0, "draws": 0},
+        STRATEGY_BASELINE: {"wins": 0, "losses": 0, "draws": 0},
+    }
+    results = {
+        STRATEGY_BASELINE: {"wins": 0, "losses": 0, "draws": 0},
+        STRATEGY_VARIANT: {"wins": 0, "losses": 0, "draws": 0},
+    }
+    task_args = [(i, base_seed + i, mode) for i in range(1, max_games + 1)]
 
     stop_type = "MAXIMUM_REACHED"
     stop_reason = f"Reached maximum configured game limit ({max_games} games)."
@@ -2206,21 +2125,6 @@ def _run_single_mode_simulation(
                         f"({turns:>3} turns, {dur_ms:>5.0f}ms) | Win Share: {var_win_share:>5.1f}% (Var: {var_win_share:.1f}% vs Base: {base_win_share:.1f}%) | Depth: V {var_d_avg:.1f} vs B {base_d_avg:.1f}"
                     )
 
-                if checkpoint_callback and (total_played % 2 == 0 or total_played >= max_games):
-                    checkpoint_callback(
-                        mode=mode,
-                        mode_name=mode_name,
-                        total_played=total_played,
-                        results=results,
-                        snakes_stats=snakes_stats,
-                        rows=rows,
-                        total_var_depth=total_var_depth,
-                        total_base_depth=total_base_depth,
-                        total_var_placement_pts=total_var_placement_pts,
-                        csv_path=str(csv_path),
-                        elapsed_seconds=prior_mode_elapsed + (time.perf_counter() - t_start),
-                    )
-
                 # Continuous verdict-sealing early stop check
                 if ENABLE_VERDICT_SEAL and total_played >= 2 and total_played < max_games:
                     if num_snakes == 2:
@@ -2331,20 +2235,6 @@ def _run_single_mode_simulation(
                                 break
         except KeyboardInterrupt:
             print("\n[!] Interrupted by user. Terminating worker pool...")
-            if checkpoint_callback and total_played > 0:
-                checkpoint_callback(
-                    mode=mode,
-                    mode_name=mode_name,
-                    total_played=total_played,
-                    results=results,
-                    snakes_stats=snakes_stats,
-                    rows=rows,
-                    total_var_depth=total_var_depth,
-                    total_base_depth=total_base_depth,
-                    total_var_placement_pts=total_var_placement_pts,
-                    csv_path=str(csv_path),
-                    elapsed_seconds=prior_mode_elapsed + (time.perf_counter() - t_start),
-                )
             active_pool.terminate()
             active_pool.join()
             dash_client.set_finished(
@@ -2363,13 +2253,6 @@ def _run_single_mode_simulation(
                 pass
 
     duration_sec = time.perf_counter() - t_start
-
-    # Export CSV results
-    rows.sort(key=lambda r: r["game"])
-    with open(csv_path, "w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=["game", "seed", "winner", "turns", "duration_ms", "var_placement_pts"], extrasaction="ignore")
-        writer.writeheader()
-        writer.writerows(rows)
 
     if total_played == 0 and stop_type != "USER_SKIPPED":
         raise RuntimeError(f"FATAL: Simulation failed for mode '{mode_name}': 0 games were played! Simulation aborted.")
@@ -2455,7 +2338,7 @@ def _run_single_mode_simulation(
         "passed": passed,
         "decision": decision,
         "duration_sec": duration_sec,
-        "csv_path": str(csv_path),
+        "csv_path": "",
         "rows": rows,
         "cand_mean_pts": cand_mean_pts_final,
         "base_mean_pts": base_mean_pts_final,
@@ -2556,11 +2439,6 @@ def parse_args() -> argparse.Namespace:
         help=f"Port for the real-time web monitoring dashboard (default: {DASHBOARD_PORT})",
     )
     parser.add_argument(
-        "--resume",
-        action="store_true",
-        help="Resume an interrupted A/B benchmark run from the last saved checkpoint in ab_results/",
-    )
-    parser.add_argument(
         "--target",
         type=str,
         required=True,
@@ -2578,7 +2456,6 @@ def run_ab_test_engine(
     baseline_module: Optional[str] = None,
     variant_module: Optional[str] = None,
     skip_smoke: bool = False,
-    resume: bool = False,
     threads: int = THREADS,
     min_games: int = MIN_GAMES,
     max_games: int = MAX_GAMES,
@@ -2702,156 +2579,70 @@ def run_ab_test_engine(
         print("  [i] Pre-flight binary smoke test skipped via --skip-smoke.\n")
 
     # ── Step 2: Simulation Execution ─────────────────────────────────────────
-    results_dir = PROJECT_ROOT / "ab_results"
-    results_dir.mkdir(parents=True, exist_ok=True)
     t_wall_start = time.perf_counter()
     if "t_suite_start" not in locals() or t_suite_start is None:
         t_suite_start = time.time()
 
-    checkpoint_data: Dict[str, Any] = {
-        "desc": desc,
-        "modes": modes,
-        "completed_modes": [],
-        "current_mode_state": None,
-    }
-
-    if resume:
-        loaded = load_checkpoint(results_dir)
-        if loaded:
-            print(f"  [Resume] Active checkpoint found for '{loaded.get('desc', 'Previous Run')}'. Resuming...")
-            checkpoint_data = loaded
-        else:
-            print("  [Resume] No active checkpoint file found in ab_results/. Starting fresh run.")
-    else:
-        clear_checkpoint(results_dir)
-
-    def _checkpoint_callback(
-        mode: str,
-        mode_name: str,
-        total_played: int,
-        results: dict,
-        snakes_stats: dict,
-        rows: list,
-        total_var_depth: float,
-        total_base_depth: float,
-        total_var_placement_pts: float = 0.0,
-        csv_path: str = "",
-        elapsed_seconds: float = 0.0,
-    ) -> None:
-        checkpoint_data["current_mode_state"] = {
-            "mode": mode,
-            "mode_name": mode_name,
-            "total_played": total_played,
-            "results": copy.deepcopy(results),
-            "snakes_stats": copy.deepcopy(snakes_stats),
-            "rows": list(rows),
-            "total_var_depth": total_var_depth,
-            "total_base_depth": total_base_depth,
-            "total_var_placement_pts": total_var_placement_pts,
-            "csv_path": csv_path,
-            "elapsed_seconds": elapsed_seconds,
-        }
-        save_checkpoint(results_dir, checkpoint_data)
-
     matrix_title = f"Selected Modes Matrix ({mode_names})" if is_partial_matrix else "Full 4-Mode Ranked Regression Matrix Suite"
 
     # ── Stage 1: External Pool / Zoo Evaluation Gate (Fast Anti-Regression Filter) ──
-    pool_data = checkpoint_data.get("pool_data")
     pool_stage_res = None
-
-    if pool_data:
-        print("[1/2] Stage 1 External Pool Gate (Loaded from checkpoint)...")
-        pool_stage_res = {
-            "success": True,
-            "decision": "PARITY",
-            "stop_type": "POOL_COMPLETE",
-            "stop_reason": "Loaded from checkpoint",
-            "pool_data": pool_data,
-        }
-        if isinstance(pool_data, dict):
-            loaded_pool_items = pool_data.get("mode_results") or list((pool_data.get("modes") or {}).values())
-        else:
-            loaded_pool_items = pool_data
-        for item in loaded_pool_items or []:
-            if not isinstance(item, dict) or not item.get("mode"):
-                continue
-            games = item.get("games", item.get("cand_games", 0)) or 0
-            dash_client.update_pool_mode(
-                mode=str(item["mode"]).lower(),
-                cand_share=item.get("cand_win_share", item.get("cand_share", 0.0)),
-                base_share=item.get("base_win_share", item.get("base_share", 0.0)),
-                delta=item.get("delta", 0.0),
-                z_score=item.get("z_score", 0.0),
-                decision=item.get("decision") or item.get("status") or "PARITY",
-                games=games,
-                max_games=item.get("max_games", pool_games * 2),
-                cand_games=item.get("cand_games", games),
-                base_games=item.get("base_games", games),
-                duration_sec=item.get("duration_sec"),
-                cand_mean_pts=item.get("cand_mean_pts"),
-                base_mean_pts=item.get("base_mean_pts"),
-                verdict_sealed=bool(item.get("verdict_sealed")),
+    print("\n[1/2] Executing Stage 1 External Pool Evaluation Gate (Fast Anti-Regression Filter)...")
+    pool_config_file = pool if pool is not None else DEFAULT_POOL_CONFIG_PATH
+    try:
+        pool_stage_res = run_pool_stage(
+            pool_config_path=pool_config_file,
+            active_matrix=active_matrix,
+            pool_games=pool_games,
+            threads=threads,
+            desc=desc,
+            target=target,
+            baseline_module=_baseline_module_name,
+            variant_module=_variant_module_name,
+            dash_client=dash_client,
+        )
+    except Exception as e:
+        fail_reason = f"External pool gate required for target '{target}', but pool failed to run: {e}"
+        if dash_client is not None:
+            dash_client.set_finished(
+                stop_type="FAILED",
+                stop_reason=fail_reason,
+                recommendation="FAILED",
+                csv_path="",
+                duration_sec=time.perf_counter() - t_wall_start,
             )
-    else:
-        print("\n[1/2] Executing Stage 1 External Pool Evaluation Gate (Fast Anti-Regression Filter)...")
-        pool_config_file = pool if pool is not None else DEFAULT_POOL_CONFIG_PATH
-        try:
-            pool_stage_res = run_pool_stage(
-                pool_config_path=pool_config_file,
-                active_matrix=active_matrix,
-                pool_games=pool_games,
-                threads=threads,
-                desc=desc,
-                target=target,
-                baseline_module=_baseline_module_name,
-                variant_module=_variant_module_name,
-                dash_client=dash_client,
+        print(f"\n[❌] FATAL ERROR: {fail_reason}\n", file=sys.stderr)
+        raise RuntimeError(fail_reason) from e
+
+    if not pool_stage_res.get("success", False):
+        # Regression confirmed in pool gate. Fast abort without running self-play!
+        pool_mode_stats = pool_stage_res.get("pool_data", [])
+        overall_recommendation = "REVERT"
+        overall_stop_type = pool_stage_res.get("stop_type", "POOL_FAILED")
+        overall_stop_reason = pool_stage_res.get("stop_reason", "External pool gate confirmed regression.")
+        total_wall_sec = time.perf_counter() - t_wall_start
+
+        if dash_client is not None:
+            dash_client.set_finished(
+                overall_stop_type,
+                overall_stop_reason,
+                overall_recommendation,
+                "",
+                duration_sec=total_wall_sec,
+                pool_modes=pool_mode_stats,
+                opponents=pool_stage_res.get("opponents", []),
             )
-        except Exception as e:
-            fail_reason = f"External pool gate required for target '{target}', but pool failed to run: {e}"
-            if dash_client is not None:
-                dash_client.set_finished(
-                    stop_type="FAILED",
-                    stop_reason=fail_reason,
-                    recommendation="FAILED",
-                    csv_path="",
-                    duration_sec=time.perf_counter() - t_wall_start,
-                )
-            print(f"\n[❌] FATAL ERROR: {fail_reason}\n", file=sys.stderr)
-            raise RuntimeError(fail_reason) from e
+        print_matrix_summary(
+            matrix_results=[],
+            overall_recommendation=overall_recommendation,
+            overall_stop_reason=overall_stop_reason,
+            total_games=sum(m["games"] for m in pool_mode_stats),
+            total_wall_sec=total_wall_sec,
+            experiment_desc=desc,
+        )
+        return
 
-        if not pool_stage_res.get("success", False):
-            # Regression confirmed in pool gate. Fast abort without running self-play!
-            pool_mode_stats = pool_stage_res.get("pool_data", [])
-            overall_recommendation = "REVERT"
-            overall_stop_type = pool_stage_res.get("stop_type", "POOL_FAILED")
-            overall_stop_reason = pool_stage_res.get("stop_reason", "External pool gate confirmed regression.")
-            total_wall_sec = time.perf_counter() - t_wall_start
-
-            if dash_client is not None:
-                dash_client.set_finished(
-                    overall_stop_type,
-                    overall_stop_reason,
-                    overall_recommendation,
-                    "",
-                    duration_sec=total_wall_sec,
-                    pool_modes=pool_mode_stats,
-                    opponents=pool_stage_res.get("opponents", []),
-                )
-            print_matrix_summary(
-                matrix_results=[],
-                overall_recommendation=overall_recommendation,
-                overall_stop_reason=overall_stop_reason,
-                total_games=sum(m["games"] for m in pool_mode_stats),
-                total_wall_sec=total_wall_sec,
-                experiment_desc=desc,
-            )
-            clear_checkpoint(results_dir)
-            return
-
-        checkpoint_data["pool_data"] = pool_stage_res.get("pool_data")
-        save_checkpoint(results_dir, checkpoint_data)
-        print("  [✓] Stage 1 External Pool Gate passed (no regression vs zoo snakes).\n")
+    print("  [✓] Stage 1 External Pool Gate passed (no regression vs zoo snakes).\n")
 
     # If Stage 1 already proved an improvement, later modes only need to avoid
     # regression and can use the binary PARITY early-exit logic.
@@ -2903,64 +2694,35 @@ def run_ab_test_engine(
                 else (THRESHOLD_4P_PARITY if is_parity else THRESHOLD_4P_IMPROVEMENT)
             )
 
-            completed_entry = next(
-                (c for c in checkpoint_data.get("completed_modes", []) if c.get("mode") == m_mode),
-                None,
+            matrix_progress[idx]["status"] = "RUNNING"
+            dash_client.update_matrix(matrix_progress)
+
+            if shared_pool is None or getattr(shared_pool, "_state", None) != mp.pool.RUN:
+                shared_pool = create_worker_pool(threads, _baseline_module_name, _variant_module_name)
+
+            res = _run_single_mode_simulation(
+                mode=m_mode,
+                mode_name=m_name,
+                num_snakes=num_snakes,
+                target_share=target_share,
+                high_stop=high_stop,
+                low_stop=low_stop,
+                min_games=min_games,
+                max_games=max_games,
+                check_interval=check_interval,
+                threads=threads,
+                dash_client=dash_client,
+                desc=desc,
+                is_parity=is_parity,
+                keep_threshold=m_keep_thresh,
+                target=target,
+                matrix_progress=matrix_progress,
+                base_seed=42_000 + idx * 10_000,
+                pool=shared_pool,
+                suite_start_time=t_suite_start,
+                pool_games=pool_games,
+                improvement_already_confirmed=improvement_confirmed,
             )
-
-            if completed_entry:
-                res = completed_entry
-                print(
-                    f"\n  --> [Resume] Skipping '{m_name}' (already completed in checkpoint: "
-                    f"{res.get('total_played', 0)} games, Var Share: {res.get('var_win_share', 0.0):.1f}%, Decision: {res.get('decision', 'N/A')})"
-                )
-            else:
-                matrix_progress[idx]["status"] = "RUNNING"
-                dash_client.update_matrix(matrix_progress)
-
-                resume_mode_state = None
-                if (
-                    checkpoint_data.get("current_mode_state")
-                    and checkpoint_data["current_mode_state"].get("mode") == m_mode
-                ):
-                    resume_mode_state = checkpoint_data["current_mode_state"]
-
-                if shared_pool is None or getattr(shared_pool, "_state", None) != mp.pool.RUN:
-                    shared_pool = create_worker_pool(threads, _baseline_module_name, _variant_module_name)
-
-                res = _run_single_mode_simulation(
-                    mode=m_mode,
-                    mode_name=m_name,
-                    num_snakes=num_snakes,
-                    target_share=target_share,
-                    high_stop=high_stop,
-                    low_stop=low_stop,
-                    min_games=min_games,
-                    max_games=max_games,
-                    check_interval=check_interval,
-                    threads=threads,
-                    dash_client=dash_client,
-                    desc=desc,
-                    is_parity=is_parity,
-                    keep_threshold=m_keep_thresh,
-                    target=target,
-                    matrix_progress=matrix_progress,
-                    results_dir=results_dir,
-                    base_seed=42_000 + idx * 10_000,
-                    resume_mode_state=resume_mode_state,
-                    checkpoint_callback=_checkpoint_callback,
-                    pool=shared_pool,
-                    suite_start_time=t_suite_start,
-                    pool_games=pool_games,
-                    improvement_already_confirmed=improvement_confirmed,
-                )
-
-                # Record this mode as completed in checkpoint
-                checkpoint_data["completed_modes"] = [
-                    c for c in checkpoint_data.get("completed_modes", []) if c.get("mode") != m_mode
-                ] + [res]
-                checkpoint_data["current_mode_state"] = None
-                save_checkpoint(results_dir, checkpoint_data)
 
             matrix_results.append(res)
             if target == "IMPROVEMENT" and res.get("decision") == "KEEP":
@@ -3058,7 +2820,6 @@ def run_ab_test_engine(
             experiment_desc=desc,
         )
 
-        clear_checkpoint(results_dir)
         return
 
     elif skipped_modes and not keep_modes and not parity_modes:
@@ -3069,11 +2830,10 @@ def run_ab_test_engine(
             overall_stop_reason += f" [Note: Isolated mode test on {mode_names}]"
 
         dash_client.set_finished(overall_stop_type, overall_stop_reason, overall_recommendation, matrix_results[-1].get("csv_path", "") if matrix_results else "", duration_sec=total_wall_sec)
-        clear_checkpoint(results_dir)
         return
 
     # ── Stage 2 Self-Play Completion: Acceptance / Verdict Evaluation ──
-    pool_mode_stats = (pool_stage_res.get("pool_data") if pool_stage_res else None) or checkpoint_data.get("pool_data") or []
+    pool_mode_stats = (pool_stage_res.get("pool_data") if pool_stage_res else None) or []
 
     if target == "IMPROVEMENT":
         if keep_modes:
@@ -3113,7 +2873,6 @@ def run_ab_test_engine(
         experiment_desc=desc,
     )
 
-    clear_checkpoint(results_dir)
     return
 
 
@@ -3819,7 +3578,6 @@ def main():
         modes=args.modes,
         baseline_module=args.baseline_module,
         variant_module=args.variant_module,
-        resume=args.resume,
         dashboard_port=args.dashboard_port,
         target=args.target,
     )

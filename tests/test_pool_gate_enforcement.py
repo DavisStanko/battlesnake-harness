@@ -35,7 +35,6 @@ class TestPoolGateEnforcement(unittest.TestCase):
     def setUp(self):
         self.temp_dir_obj = tempfile.TemporaryDirectory()
         self.temp_dir = Path(self.temp_dir_obj.name)
-        (self.temp_dir / "ab_results").mkdir(parents=True, exist_ok=True)
         (self.temp_dir / "battlesnake-harness").mkdir(parents=True, exist_ok=True)
 
     def tearDown(self):
