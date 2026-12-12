@@ -196,23 +196,6 @@ def calculate_eta(
     curr_live_spg = (current_mode_elapsed / rate_games) if (rate_games > 0 and current_mode_elapsed > 0) else None
     is_curr_stable = bool(rate_games >= effective_min_stable and curr_live_spg is not None)
 
-    # Legacy fallback when no history at all and run is not a depth test
-    if not has_any_history and run_type not in ("depth", "pool") and not include_pool_stage:
-        rem = max(0, current_max_games - current_played)
-        legacy_eta = (rem * curr_live_spg) if curr_live_spg is not None else None
-        return {
-            "total_eta_seconds": round(legacy_eta, 1) if legacy_eta is not None else None,
-            "has_history": False,
-            "is_stable": is_curr_stable,
-            "breakdown": [{
-                "mode": current_mode,
-                "games_left": rem,
-                "rate_spg": round(curr_live_spg, 3) if curr_live_spg is not None else None,
-                "rate_source": "legacy",
-                "eta_seconds": round(legacy_eta, 1) if legacy_eta is not None else None,
-            }],
-        }
-
     medians = get_mode_medians(timings, target_run_type=run_type)
     fallback_spg = curr_live_spg if curr_live_spg is not None else medians.get(curr_mode_clean)
 

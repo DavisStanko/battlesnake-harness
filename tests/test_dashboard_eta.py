@@ -175,16 +175,16 @@ class TestDashboardETA(unittest.TestCase):
         self.assertEqual(eta_res["breakdown"][1]["rate_source"], "fallback")
         self.assertAlmostEqual(eta_res["breakdown"][1]["rate_spg"], 12.0, places=1)
 
-    def test_run_with_no_history_at_all_matches_legacy_behavior(self):
-        """Rule 4: A run with no history at all must behave exactly as the dashboard does now."""
-        # No history at all
+    def test_run_with_no_history_includes_queued_modes(self):
+        """A no-history run must still project queued modes, not only the current one."""
         matrix_progress = [
             {"mode": "standard", "status": "RUNNING", "games": 40, "max_games": 200},
             {"mode": "constrictor", "status": "PENDING", "games": 0, "max_games": 200},
         ]
 
-        # 40 games in 400s -> pace = 0.1 games/sec -> 10s/game
-        # Legacy behavior only counted current mode: (200 - 40) / 0.1 = 1600s
+        # 40 games in 400s -> 10s/game live rate.
+        # standard (current): (200 - 40) * 10 = 1600s
+        # constrictor (queued, no history): 200 * 10 (current-mode fallback) = 2000s
         eta_res = calculate_eta(
             matrix_progress=matrix_progress,
             current_mode="standard",
@@ -196,7 +196,10 @@ class TestDashboardETA(unittest.TestCase):
         )
 
         self.assertFalse(eta_res["has_history"])
-        self.assertAlmostEqual(eta_res["total_eta_seconds"], 1600.0, places=1)
+        self.assertAlmostEqual(eta_res["total_eta_seconds"], 3600.0, places=1)
+        constrictor_row = next(b for b in eta_res["breakdown"] if b["mode"] == "constrictor")
+        self.assertEqual(constrictor_row["games_left"], 200)
+        self.assertGreater(constrictor_row["eta_seconds"], 0)
 
     def test_append_mode_timing_persistence(self):
         """Rule 1: Verify persistent append to mode_timings.json."""
