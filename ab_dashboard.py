@@ -7197,7 +7197,37 @@ def main():
     args = parser.parse_args()
 
     state = DashboardState()
-    state_file = args.load_state or ("/tmp/dashboard_live_state.json" if os.path.exists("/tmp/dashboard_live_state.json") else "")
+    state_file = args.load_state
+
+    def _runner_still_alive(pid: Any) -> bool:
+        """True only if pid is a live ab_test.py process (guards stale auto-restore)."""
+        try:
+            pid = int(pid)
+        except (TypeError, ValueError):
+            return False
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return False
+        try:
+            cmd = Path(f"/proc/{pid}/cmdline").read_bytes()
+        except OSError:
+            return False
+        return b"ab_test" in cmd
+
+    if not state_file and os.path.exists("/tmp/dashboard_live_state.json"):
+        # Auto-restore is only valid for an interrupted in-flight run. A finished
+        # run leaves a stale snapshot whose runner PID is dead; restoring it would
+        # leak that run's matrix (e.g. a WORSE row) and its mode set into the next
+        # run, making omitted modes look QUEUED instead of SKIPPED.
+        try:
+            with open("/tmp/dashboard_live_state.json", "r", encoding="utf-8") as f:
+                probe = json.load(f)
+            if _runner_still_alive(probe.get("active_pid")):
+                state_file = "/tmp/dashboard_live_state.json"
+        except Exception:
+            state_file = ""
+
     if state_file and os.path.exists(state_file):
         try:
             with open(state_file, "r", encoding="utf-8") as f:
