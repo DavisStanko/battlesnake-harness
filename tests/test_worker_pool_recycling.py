@@ -5,7 +5,6 @@ test_worker_pool_recycling.py — Unit tests for persistent worker pool recyclin
 
 import multiprocessing as mp
 import os
-from pathlib import Path
 import shutil
 import sys
 import tempfile
@@ -57,7 +56,6 @@ class _InlinePool:
 class TestWorkerPoolRecycling(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.mkdtemp()
-        self.results_dir = Path(self.temp_dir)
 
     def tearDown(self):
         shutil.rmtree(self.temp_dir, ignore_errors=True)
@@ -107,7 +105,6 @@ class TestWorkerPoolRecycling(unittest.TestCase):
                     keep_threshold=51.5,
                     target="IMPROVEMENT",
                     threads=2,
-                    results_dir=self.results_dir,
                     pool=shared_pool,
                 )
 
@@ -133,7 +130,6 @@ class TestWorkerPoolRecycling(unittest.TestCase):
                     keep_threshold=25.5,
                     target="IMPROVEMENT",
                     threads=2,
-                    results_dir=self.results_dir,
                     pool=shared_pool,
                 )
 
@@ -181,7 +177,6 @@ class TestWorkerPoolRecycling(unittest.TestCase):
                 keep_threshold=51.5,
                 target="IMPROVEMENT",
                 threads=2,
-                results_dir=self.results_dir,
                 pool=None,
             )
             self.assertEqual(res["total_played"], 3)
