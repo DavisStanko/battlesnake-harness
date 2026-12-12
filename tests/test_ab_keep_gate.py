@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
-from ab_test import classify_max_games_outcome, compute_z_score, Z_CRIT_KEEP, Z_CRIT_REGRESSION
+from battlesnake_harness.ab_test import classify_max_games_outcome, compute_z_score, Z_CRIT_KEEP, Z_CRIT_REGRESSION
 
 
 class TestABKeepGate(unittest.TestCase):
@@ -211,7 +211,7 @@ class TestABKeepGate(unittest.TestCase):
         zero-game crashes with a PARITY verdict.
         """
         from unittest.mock import MagicMock
-        from ab_test import _run_single_mode_simulation
+        from battlesnake_harness.ab_test import _run_single_mode_simulation
         dash_mock = MagicMock()
         with self.assertRaises(RuntimeError) as ctx:
             _run_single_mode_simulation(
@@ -234,22 +234,22 @@ class TestABKeepGate(unittest.TestCase):
         self.assertIn("0 games were played! Simulation aborted", str(ctx.exception))
 
     def test_ab_test_target_choices(self):
-        """ab_test.py accepts valid target choices and rejects invalid values."""
+        """battlesnake_harness.ab_test.py accepts valid target choices and rejects invalid values."""
         from io import StringIO
         import battlesnake_harness.ab_test as ab_test
 
         # Valid targets: PARITY and IMPROVEMENT
-        with patch.object(sys, "argv", ["ab_test.py", "--desc", "test", "--target", "PARITY"]):
+        with patch.object(sys, "argv", ["battlesnake_harness.ab_test.py", "--desc", "test", "--target", "PARITY"]):
             args = ab_test.parse_args()
             self.assertEqual(args.target, "PARITY")
 
-        with patch.object(sys, "argv", ["ab_test.py", "--desc", "test", "--target", "IMPROVEMENT"]):
+        with patch.object(sys, "argv", ["battlesnake_harness.ab_test.py", "--desc", "test", "--target", "IMPROVEMENT"]):
             args = ab_test.parse_args()
             self.assertEqual(args.target, "IMPROVEMENT")
 
         # Invalid target raises SystemExit code 2
         with patch("sys.stderr", new_callable=StringIO):
-            with patch.object(sys, "argv", ["ab_test.py", "--desc", "test", "--target", "INVALID_TARGET"]):
+            with patch.object(sys, "argv", ["battlesnake_harness.ab_test.py", "--desc", "test", "--target", "INVALID_TARGET"]):
                 with self.assertRaises(SystemExit) as cm:
                     ab_test.parse_args()
                 self.assertEqual(cm.exception.code, 2)

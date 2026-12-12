@@ -48,7 +48,7 @@ import time
 from typing import Any, Dict, List, Optional, Tuple, Sequence
 
 # Ensure harness and project root are on sys.path
-HARNESS_DIR = Path(__file__).resolve().parent
+HARNESS_DIR = Path(__file__).resolve().parent.parent
 PROJECT_ROOT = HARNESS_DIR.parent if (HARNESS_DIR.parent / "strategies").exists() else HARNESS_DIR
 if str(HARNESS_DIR) not in sys.path:
     sys.path.insert(0, str(HARNESS_DIR))
@@ -58,9 +58,9 @@ if str(PROJECT_ROOT) not in sys.path:
 import importlib
 import importlib.util
 
-from ab_dashboard import DashboardClient, ensure_dashboard_running
-from simulator import simulate_turn
-import zoo_adapter
+from battlesnake_harness.ab_dashboard import DashboardClient, ensure_dashboard_running
+from battlesnake_harness.simulator import simulate_turn
+import battlesnake_harness.zoo_adapter as zoo_adapter
 
 if (HARNESS_DIR.parent / "strategies").exists():
     DEFAULT_BASELINE_MODULE: str = "strategies.strategy_baseline"
@@ -160,7 +160,7 @@ THRESHOLD_PARITY = 50.0      # Win share threshold (%) required for parity runs 
 THRESHOLD_4P_IMPROVEMENT = 25.5 # Win share threshold (%) required for general improvements in 4p
 THRESHOLD_4P_PARITY = 25.0     # Win share threshold (%) required for parity runs in 4p
 DEFAULT_POOL_GAMES = 50       # Default paired games per mode for external pool evaluation (Updated per user instruction: 50)
-DEFAULT_POOL_CONFIG_PATH = str(PROJECT_ROOT / "battlesnake-harness" / "pool_snakes.json")
+DEFAULT_POOL_CONFIG_PATH = str(HARNESS_DIR / "pool_snakes.json")
 MOVE_TIMEOUT_SEC = 0.500   # 500ms official Battlesnake turn time limit
 ACHIEVABLE_DIFFS_4P = [
     -3.0, -2.5, -2.0, -1.5, -1.0, -0.5, 0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0
@@ -1646,7 +1646,7 @@ def find_battlesnake_cli() -> str:
 
 
 def find_python_interpreter() -> str:
-    venv_python = Path(__file__).parent / ".venv" / "bin" / "python"
+    venv_python = Path(__file__).resolve().parent.parent / ".venv" / "bin" / "python"
     if venv_python.exists():
         return str(venv_python)
     return sys.executable
@@ -1655,7 +1655,7 @@ def find_python_interpreter() -> str:
 def launch_server(python_bin: str, strategy: str, port: int) -> subprocess.Popen:
     env = {**os.environ, "STRATEGY_NAME": strategy, "PORT": str(port)}
     return subprocess.Popen(
-        [python_bin, "main.py"],
+        [python_bin, str(PROJECT_ROOT / "main.py")],
         env=env,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -2728,7 +2728,7 @@ def run_ab_test_engine(
             if target == "IMPROVEMENT" and res.get("decision") == "KEEP":
                 improvement_confirmed = True
             total_games_all += res["total_played"]
-            from ab_dashboard import append_mode_timing
+            from battlesnake_harness.ab_dashboard import append_mode_timing
             append_mode_timing(
                 mode=res["mode"],
                 run_type="self",
@@ -3114,7 +3114,7 @@ def execute_pool_evaluation_round(
 
         t_mode_elapsed = time.perf_counter() - t_mode_start
         try:
-            from ab_dashboard import append_mode_timing
+            from battlesnake_harness.ab_dashboard import append_mode_timing
             append_mode_timing(
                 mode=m_mode,
                 run_type="pool",

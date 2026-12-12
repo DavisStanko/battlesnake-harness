@@ -6,7 +6,7 @@ Statistically rigorous A/B testing harness and in-process simulation engine for 
 
 ## Overview
 
-- **2-Stage Pipeline**: A single `ab_test.py` run executes the external zoo pool gate and the self-play matrix, in order, with each gate gating the next.
+- **2-Stage Pipeline**: A single `python -m battlesnake_harness.ab_test` run executes the external zoo pool gate and the self-play matrix, in order, with each gate gating the next.
 - **Headless In-Process Simulation**: High-speed parallel game evaluation via multiprocessing without HTTP overhead.
 - **Official Rules Support**: Standard, Constrictor, Royale, and Wrapped game modes.
 - **Statistical Rigor**: Sequential testing with dynamic continuous early-stop cutoffs ($z = \pm 2.80$) and one-sided $95\%$ significance gates ($z \ge 1.645$) at the game cap.
@@ -19,18 +19,18 @@ Statistically rigorous A/B testing harness and in-process simulation engine for 
 The harness is engineered specifically for **in-process Python execution**. Strategies run directly inside parallel worker processes, avoiding HTTP round-trips, JSON serialization, and socket overhead to evaluate hundreds of turns per second.
 
 - **Python Strategies (First-Class)**: Direct in-process import exposing `choose_move(game_state, wrap, constrictor) -> str` (or standard `move(game_state)`).
-- **Non-Python Strategies (Go, TypeScript, Rust, etc.)**: Non-Python engines are supported either via the `zoo_adapter.py` HTTP shim or in external pool mode (`--pool`). While network/socket overhead reduces raw game throughput compared to native C/Python in-process engines, pool mode allows full statistical comparison against any HTTP-speaking Battlesnake.
+- **Non-Python Strategies (Go, TypeScript, Rust, etc.)**: Non-Python engines are supported either via the `battlesnake_harness/zoo_adapter.py` HTTP shim or in external pool mode (`--pool`). While network/socket overhead reduces raw game throughput compared to native C/Python in-process engines, pool mode allows full statistical comparison against any HTTP-speaking Battlesnake.
 
 ## Quick Start
 
-`--target` is required on every run.
+Run from the repository root. `--target` is required on every run.
 
 ```bash
 # Full pipeline across all active modes (Constrictor 4P, Royale 4P, Duel 1v1, Standard 4P)
-python ab_test.py --desc "Full regression suite" --target PARITY --modes all --skip-smoke
+python -m battlesnake_harness.ab_test --desc "Full regression suite" --target PARITY --modes all --skip-smoke
 
 # Improvement candidate, Duel only
-python ab_test.py --desc "Starter variant improvement test" --target IMPROVEMENT --modes duel --skip-smoke
+python -m battlesnake_harness.ab_test --desc "Starter variant improvement test" --target IMPROVEMENT --modes duel --skip-smoke
 ```
 
 `--skip-smoke` skips the pre-flight binary smoke test.
@@ -78,7 +78,7 @@ The harness can evaluate strategies against a pool of external community snakes 
 
 3. The pool gate runs as Stage 1 of the pipeline, using `pool_snakes.json` by default. Pass `--pool` to use a different pool configuration:
    ```bash
-   python ab_test.py --pool pool.json --pool-games 50 --modes duel,standard --target PARITY --desc "Candidate vs Zoo Pool"
+   python -m battlesnake_harness.ab_test --pool pool.json --pool-games 50 --modes duel,standard --target PARITY --desc "Candidate vs Zoo Pool"
    ```
 
 Pool mode runs two evaluations using an identical seed stream (Common Random Numbers): candidate vs pool and baseline vs pool. It reports win share per mode, the paired difference ($\Delta$), and the statistical $z$-score of the difference.
@@ -88,7 +88,7 @@ Pool mode runs two evaluations using an identical seed stream (Common Random Num
 The live dashboard (`ab_dashboard.py`) runs at `http://localhost:8888`:
 
 ```bash
-python ab_dashboard.py --port 8888
+python -m battlesnake_harness.ab_dashboard --port 8888
 ```
 
 - **2-Stage Pipeline Rail**: Live status tracking across Zoo Pool Gate → Self-Play Matrix.

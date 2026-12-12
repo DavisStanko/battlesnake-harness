@@ -10,7 +10,7 @@ import threading
 import time
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
-from ab_dashboard import (
+from battlesnake_harness.ab_dashboard import (
     DashboardState,
     DashboardHandler,
     DashboardClient,
@@ -18,7 +18,7 @@ from ab_dashboard import (
     derive_ui_state,
     start_dashboard_server,
 )
-from ab_test import _run_single_mode_simulation, THREADS
+from battlesnake_harness.ab_test import _run_single_mode_simulation, THREADS
 
 
 class TestDashboardSkip(unittest.TestCase):
@@ -200,7 +200,7 @@ class TestDashboardSkip(unittest.TestCase):
             server.server_close()
 
     def test_modes_matrix_order_quickest_to_longest(self):
-        from ab_test import MODES_MATRIX
+        from battlesnake_harness.ab_test import MODES_MATRIX
         modes = [m["mode"] for m in MODES_MATRIX]
         self.assertEqual(modes, ["constrictor", "royale", "duel", "standard"])
 
@@ -319,7 +319,7 @@ class TestDashboardSkip(unittest.TestCase):
         self.assertEqual(matrix_progress[2]["status"], "SKIPPED")
 
     def test_statistical_thresholds_and_z_score(self):
-        from ab_test import get_statistical_thresholds, compute_z_score, Z_CRIT_EARLY
+        from battlesnake_harness.ab_test import get_statistical_thresholds, compute_z_score, Z_CRIT_EARLY
 
         # 1v1 tests (p0 = 50.0%)
         # At 30 games, se = 9.13%, high_stop ~ 75.6%, low_stop ~ 24.4%
@@ -354,7 +354,7 @@ class TestDashboardSkip(unittest.TestCase):
         self.assertLess(z_low, -2.80)
 
     def test_three_outcome_decision_classification(self):
-        from ab_test import classify_max_games_outcome, compute_z_score
+        from battlesnake_harness.ab_test import classify_max_games_outcome, compute_z_score
 
         # Simulate outcome evaluation logic:
         def evaluate_mode_outcome(var_win_share, total_played, num_snakes, keep_thresh, stop_type="MAXIMUM_REACHED", max_opp_ws=25.0):
@@ -475,7 +475,7 @@ class TestDashboardSkip(unittest.TestCase):
         self.assertEqual(duel_item["status"], "RUNNING")
 
     def test_spawn_balance_uniformity(self):
-        from ab_test import _setup_initial_board
+        from battlesnake_harness.ab_test import _setup_initial_board
         corners = [(1, 1), (1, 9), (9, 1), (9, 9)]
         cardinals = [(1, 5), (5, 1), (5, 9), (9, 5)]
 
@@ -504,7 +504,7 @@ class TestDashboardSkip(unittest.TestCase):
             self.assertEqual(b_counts_2p[pt], 25, f"2P baseline spawn at {pt} was visited {b_counts_2p[pt]} times, expected 25")
 
     def test_omitted_modes_render_skipped(self):
-        from ab_dashboard import render_html_with_state, DASHBOARD_HTML
+        from battlesnake_harness.ab_dashboard import render_html_with_state, DASHBOARD_HTML
         data = {
             "status": "FINISHED",
             "recommendation": "PARITY",
@@ -528,7 +528,7 @@ class TestDashboardSkip(unittest.TestCase):
         self.assertNotIn('<span class="status-chip status-chip-pending matrix-col-status matrix-status-pending">PENDING</span>', rendered)
 
     def test_no_data_state_shows_stats_and_progress_with_blank_values(self):
-        from ab_dashboard import render_html_with_state, DASHBOARD_HTML
+        from battlesnake_harness.ab_dashboard import render_html_with_state, DASHBOARD_HTML
         empty_data = {}
         rendered = render_html_with_state(DASHBOARD_HTML, empty_data)
 
@@ -547,7 +547,7 @@ class TestDashboardSkip(unittest.TestCase):
         self.assertIn('<div class="header-progress-bar" id="headerProgressBar" style="width: 0.0%;"></div>', rendered)
 
     def test_no_data_state_shows_pipeline_placeholders(self):
-        from ab_dashboard import render_html_with_state, DASHBOARD_HTML
+        from battlesnake_harness.ab_dashboard import render_html_with_state, DASHBOARD_HTML
         empty_data = {}
         rendered = render_html_with_state(DASHBOARD_HTML, empty_data)
 
@@ -749,7 +749,7 @@ class TestDashboardSkip(unittest.TestCase):
         - Progress bar does NOT reset to 0% (includes completed self-play games).
         - Total planned games includes both stages.
         """
-        from ab_dashboard import calculate_suite_progress
+        from battlesnake_harness.ab_dashboard import calculate_suite_progress
 
         # 1. Self-play completed with 734 games (e.g. Constrictor early stopped at 134, others 200)
         self_matrix = [
@@ -847,7 +847,7 @@ class TestDashboardSkip(unittest.TestCase):
 
     def test_target_and_pool_enabled_in_dashboard_state(self):
         """Test target classification and pool_enabled status tracking."""
-        from ab_dashboard import calculate_suite_progress
+        from battlesnake_harness.ab_dashboard import calculate_suite_progress
 
         self.state.handle_update({
             "action": "init",
