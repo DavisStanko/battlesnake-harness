@@ -146,13 +146,11 @@ class TestDashboardETA(unittest.TestCase):
         self.assertEqual(eta_stable["breakdown"][0]["rate_source"], "live")
         self.assertAlmostEqual(eta_stable["total_eta_seconds"], 1625.0, places=1)
 
-    def test_mode_with_no_history_falls_back_to_current_mode_rate(self):
-        """Rule 4: A mode with no history falls back to the current mode's rate."""
+    def test_mode_with_no_history_uses_per_mode_default(self):
+        """A mode with no history uses its own default rate, not another mode's live rate."""
         timings = [
             {"mode": "standard", "run_type": "self", "games": 100, "elapsed_seconds": 1000.0},  # 10s/game
         ]
-
-        # royale has NO history. Current mode standard has live rate 12s/game (240s / 20g)
         matrix_progress = [
             {"mode": "standard", "status": "RUNNING", "games": 20, "max_games": 100},
             {"mode": "royale", "status": "PENDING", "games": 0, "max_games": 50},
@@ -168,12 +166,12 @@ class TestDashboardETA(unittest.TestCase):
             mode_timings=timings,
         )
 
-        # standard: 80 left * 12s = 960s
-        # royale: 50 left * 12s (fallback to current mode rate) = 600s
-        # Total = 1560s
-        self.assertAlmostEqual(eta_res["total_eta_seconds"], 1560.0, places=1)
-        self.assertEqual(eta_res["breakdown"][1]["rate_source"], "fallback")
-        self.assertAlmostEqual(eta_res["breakdown"][1]["rate_spg"], 12.0, places=1)
+        # standard: 80 left * 12s (live) = 960s
+        # royale: 50 left * DEFAULT_SELF_RATES["royale"] (14.56s) = 728s
+        self.assertAlmostEqual(eta_res["total_eta_seconds"], 1688.0, places=1)
+        royale_row = next(b for b in eta_res["breakdown"] if b["mode"] == "royale")
+        self.assertEqual(royale_row["rate_source"], "default")
+        self.assertAlmostEqual(royale_row["rate_spg"], 14.56, places=2)
 
     def test_run_with_no_history_includes_queued_modes(self):
         """A no-history run must still project queued modes, not only the current one."""
@@ -184,7 +182,7 @@ class TestDashboardETA(unittest.TestCase):
 
         # 40 games in 400s -> 10s/game live rate.
         # standard (current): (200 - 40) * 10 = 1600s
-        # constrictor (queued, no history): 200 * 10 (current-mode fallback) = 2000s
+        # constrictor (queued, no history): 200 * DEFAULT_SELF_RATES["constrictor"] (1.80) = 360s
         eta_res = calculate_eta(
             matrix_progress=matrix_progress,
             current_mode="standard",
@@ -196,10 +194,11 @@ class TestDashboardETA(unittest.TestCase):
         )
 
         self.assertFalse(eta_res["has_history"])
-        self.assertAlmostEqual(eta_res["total_eta_seconds"], 3600.0, places=1)
+        self.assertAlmostEqual(eta_res["total_eta_seconds"], 1960.0, places=1)
         constrictor_row = next(b for b in eta_res["breakdown"] if b["mode"] == "constrictor")
         self.assertEqual(constrictor_row["games_left"], 200)
-        self.assertGreater(constrictor_row["eta_seconds"], 0)
+        self.assertEqual(constrictor_row["rate_source"], "default")
+        self.assertAlmostEqual(constrictor_row["rate_spg"], 1.8, places=2)
 
     def test_append_mode_timing_persistence(self):
         """Rule 1: Verify persistent append to mode_timings.json."""

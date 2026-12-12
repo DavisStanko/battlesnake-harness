@@ -286,7 +286,7 @@ def calculate_eta(
             if m_name in medians:
                 spg = medians[m_name]
                 source = "history"
-            elif fallback_spg is not None:
+            elif is_curr and fallback_spg is not None:
                 spg = fallback_spg
                 source = "fallback"
             else:
