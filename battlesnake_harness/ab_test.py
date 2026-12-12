@@ -603,7 +603,6 @@ def classify_max_games_outcome(
     z_final: float,
     keep_threshold: float,
     num_snakes: int,
-    max_opp_win_share: float = 0.0,
     se: Optional[float] = None,
     cand_mean_pts: Optional[float] = None,
     base_mean_pts: Optional[float] = None,
@@ -623,6 +622,8 @@ def classify_max_games_outcome(
       KEEP: z_final >= Z_CRIT_KEEP (1.645) and delta_pts > 0.
       REVERT: z_final <= -Z_CRIT_REGRESSION (-1.645) and delta_pts < 0.
       PARITY: within 95% parity confidence band (-1.645 < z < 1.645).
+      Placement points are required for 4P; a 4P result without them is a bug,
+      so this raises instead of silently falling back to a win-share evaluation.
 
     Returns:
         (decision, passed, reason)
@@ -654,74 +655,47 @@ def classify_max_games_outcome(
                 f"(z={z_final:+.2f}{se_str}). Confident no regression."
             )
         return decision, passed, stop_reason
+
+    # 4-player modes are judged on placement points. These are always produced
+    # for 4P runs; missing points is a bug, so fail loudly rather than silently
+    # switching to a win-share evaluation.
+    if cand_mean_pts is None and base_mean_pts is None and delta_pts is None:
+        raise ValueError(
+            f"{num_snakes}-player outcome requires placement points "
+            "(cand_mean_pts/base_mean_pts/delta_pts); refusing to fall back to win share."
+        )
+    if delta_pts is None and cand_mean_pts is not None and base_mean_pts is not None:
+        delta_pts = cand_mean_pts - base_mean_pts
+
+    is_improvement = (z_final >= Z_CRIT_KEEP and (delta_pts is None or delta_pts > 0))
+    is_regression = (z_final <= -Z_CRIT_REGRESSION and (delta_pts is None or delta_pts < 0))
+
+    pts_info = f" {cand_mean_pts:.2f} vs {base_mean_pts:.2f} baseline" if (cand_mean_pts is not None and base_mean_pts is not None) else ""
+    d_info = f" (diff {delta_pts:+.2f})" if delta_pts is not None else ""
+
+    if is_improvement:
+        passed = True
+        decision = "KEEP"
+        stop_reason = (
+            f"Variant achieved mean placement points{pts_info}{d_info} "
+            f"(z={z_final:+.2f} >= +{Z_CRIT_KEEP:.2f} vs parity). Confident improvement."
+        )
+    elif is_regression:
+        passed = False
+        decision = "REVERT"
+        stop_reason = (
+            f"Variant mean placement points{pts_info}{d_info} is statistically significantly below parity "
+            f"(z={z_final:+.2f} <= -{Z_CRIT_REGRESSION:.2f}, p<0.05). Confident regression."
+        )
     else:
-        # 4-player modes: judged on placement points difference when points are provided
-        has_points = (cand_mean_pts is not None or base_mean_pts is not None or delta_pts is not None)
-        if has_points:
-            if delta_pts is None and cand_mean_pts is not None and base_mean_pts is not None:
-                delta_pts = cand_mean_pts - base_mean_pts
-
-            is_improvement = (z_final >= Z_CRIT_KEEP and (delta_pts is None or delta_pts > 0))
-            is_regression = (z_final <= -Z_CRIT_REGRESSION and (delta_pts is None or delta_pts < 0))
-
-            pts_info = f" {cand_mean_pts:.2f} vs {base_mean_pts:.2f} baseline" if (cand_mean_pts is not None and base_mean_pts is not None) else ""
-            d_info = f" (diff {delta_pts:+.2f})" if delta_pts is not None else ""
-
-            if is_improvement:
-                passed = True
-                decision = "KEEP"
-                stop_reason = (
-                    f"Variant achieved mean placement points{pts_info}{d_info} "
-                    f"(z={z_final:+.2f} >= +{Z_CRIT_KEEP:.2f} vs parity). Confident improvement."
-                )
-            elif is_regression:
-                passed = False
-                decision = "REVERT"
-                stop_reason = (
-                    f"Variant mean placement points{pts_info}{d_info} is statistically significantly below parity "
-                    f"(z={z_final:+.2f} <= -{Z_CRIT_REGRESSION:.2f}, p<0.05). Confident regression."
-                )
-            else:
-                passed = True
-                decision = "PARITY"
-                se_str = f", SE={se:.2f}" if se is not None else ""
-                stop_reason = (
-                    f"Variant achieved mean placement points{pts_info}{d_info} within parity confidence band "
-                    f"(z={z_final:+.2f}{se_str}). Confident no regression."
-                )
-            return decision, passed, stop_reason
-        else:
-            # Legacy fallback when placement points are not provided: win-share based evaluation
-            is_improvement = (
-                var_win_share >= keep_threshold
-                and var_win_share >= max_opp_win_share
-                and z_final >= Z_CRIT_KEEP
-            )
-            is_regression = (z_final <= -Z_CRIT_REGRESSION)
-
-            if is_improvement:
-                passed = True
-                decision = "KEEP"
-                stop_reason = (
-                    f"Variant achieved win share {var_win_share:.1f}% >= target {keep_threshold:.1f}% "
-                    f"(z={z_final:+.2f} vs parity). Confident improvement."
-                )
-            elif is_regression:
-                passed = False
-                decision = "REVERT"
-                stop_reason = (
-                    f"Variant win share {var_win_share:.1f}% is statistically significantly below parity "
-                    f"(z={z_final:+.2f} <= -{Z_CRIT_REGRESSION:.2f}, p<0.05). Confident regression."
-                )
-            else:
-                passed = True
-                decision = "PARITY"
-                se_str = f", SE={se:.1f}%" if se is not None else ""
-                stop_reason = (
-                    f"Variant achieved win share {var_win_share:.1f}% within parity confidence band "
-                    f"(z={z_final:+.2f}{se_str}). Confident no regression."
-                )
-            return decision, passed, stop_reason
+        passed = True
+        decision = "PARITY"
+        se_str = f", SE={se:.2f}" if se is not None else ""
+        stop_reason = (
+            f"Variant achieved mean placement points{pts_info}{d_info} within parity confidence band "
+            f"(z={z_final:+.2f}{se_str}). Confident no regression."
+        )
+    return decision, passed, stop_reason
 
 
 # Smoke Test Ports & Services
@@ -1740,112 +1714,6 @@ def run_binary_smoke_test(
         kill_servers(proc_base, proc_var)
 
 
-def print_summary(
-    total_games: int,
-    results: dict,
-    stop_type: str,
-    stop_reason: str,
-    experiment_desc: str = "Unspecified Experiment",
-    recommendation: str = None,
-    keep_threshold: float = THRESHOLD_IMPROVEMENT,
-    total_wall_sec: float = 0.0,
-    game_mode: str = "standard",
-    num_snakes: int = 2,
-    snakes_stats: Optional[Dict[str, dict]] = None,
-) -> None:
-    w_base = results[STRATEGY_BASELINE]["wins"]
-    l_base = results[STRATEGY_BASELINE]["losses"]
-    d_base = results[STRATEGY_BASELINE]["draws"]
-    rate_base = (w_base / total_games * 100.0) if total_games > 0 else 0.0
-
-    w_var = results[STRATEGY_VARIANT]["wins"]
-    l_var = results[STRATEGY_VARIANT]["losses"]
-    d_var = results[STRATEGY_VARIANT]["draws"]
-    rate_var = (w_var / total_games * 100.0) if total_games > 0 else 0.0
-
-    draw_share = 0.25 if num_snakes == 4 else 0.5
-    var_win_share = ((w_var + draw_share * d_var) / total_games * 100.0) if total_games > 0 else (25.0 if num_snakes == 4 else 50.0)
-
-    if recommendation is None:
-        z_score, _ = compute_z_score(var_win_share, total_games, num_snakes)
-        max_opp = 0.0
-        if num_snakes == 4 and snakes_stats:
-            max_opp = max(
-                ((s["wins"] + 0.25 * s["draws"]) / total_games * 100.0)
-                for s_id, s in snakes_stats.items()
-                if s_id != STRATEGY_VARIANT
-            ) if total_games > 0 else 25.0
-        recommendation, _, _ = classify_max_games_outcome(
-            var_win_share=var_win_share,
-            z_final=z_score,
-            keep_threshold=keep_threshold,
-            num_snakes=num_snakes,
-            max_opp_win_share=max_opp,
-        )
-
-    throughput = (total_games / total_wall_sec) if total_wall_sec > 0 else 0.0
-
-    sep = "=" * 76
-    sub_sep = "-" * 76
-
-    print()
-    print(sep)
-    print("                        A/B TEST SUMMARY")
-    print(sep)
-    print(f"Tested Change:          {experiment_desc}")
-    print(f"Game Mode:              {game_mode.upper()} ({num_snakes} Snakes)")
-    print(f"Total Games Played:     {total_games}")
-    print(f"Total Elapsed Time:     {total_wall_sec:.2f}s ({throughput:.3f} games/sec)")
-    print(f"Stop Decision:          {stop_type}")
-    print(f"Stop Reason:            {stop_reason}")
-    print(f"Required Win Share:     >={keep_threshold:.1f}%")
-    print(f"Final Win Share:        {var_win_share:.1f}% (Variant: {rate_var:.1f}%, Baseline: {rate_base:.1f}%)")
-    print()
-    if num_snakes == 4 and snakes_stats:
-        if len(snakes_stats) == 2:
-            print("4-Player Standings Performance (Variant vs 3-Snake Baseline Team):")
-            print(sub_sep)
-            print(f"{'Entity':<24} {'Wins':>8} {'Losses':>8} {'Draws':>8} {'Win Rate':>12} {'Win Share':>12} {'Target':>15}")
-            print(sub_sep)
-            for s_id, s_data in sorted(snakes_stats.items(), key=lambda x: x[1]["wins"], reverse=True):
-                sw = s_data["wins"]
-                sl = s_data["losses"]
-                sd = s_data["draws"]
-                srt = (sw / total_games * 100.0) if total_games > 0 else 0.0
-                is_var = (s_id == STRATEGY_VARIANT)
-                sws = ((sw + (0.25 if is_var else 0.75) * sd) / total_games * 100.0) if total_games > 0 else (25.0 if is_var else 75.0)
-                target_str = "25.0% (1 Snake)" if is_var else "75.0% (3 Snakes)"
-                sname = f"{s_id.upper()} (VARIANT)" if is_var else f"{s_id.upper()} (3 BASELINES)"
-                print(f"{sname:<24} {sw:>8} {sl:>8} {sd:>8} {srt:>11.1f}% {sws:>11.1f}% {target_str:>15}")
-            print(sub_sep)
-        else:
-            print("4-Player Standings Performance:")
-            print(sub_sep)
-            print(f"{'Snake':<18} {'Wins':>8} {'Losses':>8} {'Draws':>8} {'Win Rate':>12} {'Win Share':>12}")
-            print(sub_sep)
-            for s_id, s_data in sorted(snakes_stats.items(), key=lambda x: x[1]["wins"] + 0.25 * x[1]["draws"], reverse=True):
-                sw = s_data["wins"]
-                sl = s_data["losses"]
-                sd = s_data["draws"]
-                srt = (sw / total_games * 100.0) if total_games > 0 else 0.0
-                sws = ((sw + 0.25 * sd) / total_games * 100.0) if total_games > 0 else 25.0
-                sname = s_id.upper().replace("_", " ")
-                print(f"{sname:<18} {sw:>8} {sl:>8} {sd:>8} {srt:>11.1f}% {sws:>11.1f}%")
-            print(sub_sep)
-    else:
-        print("Strategy Performance:")
-        print(sub_sep)
-        print(f"{'Strategy':<15} {'Wins':>8} {'Losses':>8} {'Draws':>8} {'Win Rate':>12}")
-        print(sub_sep)
-        print(f"{STRATEGY_BASELINE:<15} {w_base:>8} {l_base:>8} {d_base:>8} {rate_base:>11.1f}%")
-        print(f"{STRATEGY_VARIANT:<15} {w_var:>8} {l_var:>8} {d_var:>8} {rate_var:>11.1f}%")
-        print(sub_sep)
-    print()
-    print(f"Final Recommendation:   {recommendation} (Win Share: {var_win_share:.1f}% vs Target: {keep_threshold:.1f}%)")
-    print(sep)
-    print()
-
-
 def print_matrix_summary(
     matrix_results: List[Dict[str, Any]],
     overall_recommendation: str,
@@ -2303,7 +2171,6 @@ def _run_single_mode_simulation(
             z_final=z_final,
             keep_threshold=keep_threshold,
             num_snakes=num_snakes,
-            max_opp_win_share=0.0,
             se=se_final,
             cand_mean_pts=cand_mean_pts_final,
             base_mean_pts=base_mean_pts_final,

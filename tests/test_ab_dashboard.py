@@ -357,7 +357,7 @@ class TestDashboardSkip(unittest.TestCase):
         from battlesnake_harness.ab_test import classify_max_games_outcome, compute_z_score
 
         # Simulate outcome evaluation logic:
-        def evaluate_mode_outcome(var_win_share, total_played, num_snakes, keep_thresh, stop_type="MAXIMUM_REACHED", max_opp_ws=25.0):
+        def evaluate_mode_outcome(var_win_share, total_played, num_snakes, keep_thresh, stop_type="MAXIMUM_REACHED"):
             z_final, se_final = compute_z_score(var_win_share, total_played, num_snakes)
             if stop_type == "EARLY_STOP_HIGH":
                 return "KEEP", True
@@ -365,7 +365,7 @@ class TestDashboardSkip(unittest.TestCase):
                 return "REVERT", False
             
             decision, passed, _ = classify_max_games_outcome(
-                var_win_share, z_final, keep_thresh, num_snakes, max_opp_ws, se_final
+                var_win_share, z_final, keep_thresh, num_snakes, se_final
             )
             return decision, passed
 
@@ -389,15 +389,19 @@ class TestDashboardSkip(unittest.TestCase):
         self.assertEqual(dec, "PARITY")
         self.assertTrue(passed)
 
-        # Case 5: 200 games in 4P with 20.5% win share (z = -1.47, within parity band) -> PARITY (Yellow)
-        dec, passed = evaluate_mode_outcome(20.5, 200, 4, 25.5, max_opp_ws=26.0)
-        self.assertEqual(dec, "PARITY")
+        # Case 5: 4P is judged on placement points (KEEP on positive delta).
+        dec, passed, _ = classify_max_games_outcome(
+            var_win_share=25.0, z_final=2.0, keep_threshold=25.5, num_snakes=4,
+            cand_mean_pts=1.8, base_mean_pts=1.5, delta_pts=0.3,
+        )
+        self.assertEqual(dec, "KEEP")
         self.assertTrue(passed)
 
-        # Case 6: 200 games in 4P with 17.0% win share (z = -2.61 <= -1.65) -> REVERT (confirmed regression)
-        dec, passed = evaluate_mode_outcome(17.0, 200, 4, 25.5, max_opp_ws=27.0)
-        self.assertEqual(dec, "REVERT")
-        self.assertFalse(passed)
+        # Case 6: 4P without placement points is a bug and must raise, not fall back to win share.
+        with self.assertRaises(ValueError):
+            classify_max_games_outcome(
+                var_win_share=25.0, z_final=0.0, keep_threshold=25.5, num_snakes=4,
+            )
 
     def test_matrix_continuation_on_parity(self):
         # When a mode finishes in PARITY, the matrix MUST NOT halt early
