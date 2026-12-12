@@ -21,8 +21,8 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
-import ab_test
-from ab_test import (
+import battlesnake_harness.ab_test as ab_test
+from battlesnake_harness.ab_test import (
     run_ab_test_engine,
     STRATEGY_BASELINE,
     STRATEGY_VARIANT,
@@ -40,8 +40,8 @@ class TestPoolGateEnforcement(unittest.TestCase):
     def tearDown(self):
         self.temp_dir_obj.cleanup()
 
-    @patch("ab_test.ensure_dashboard_running")
-    @patch("ab_test.print_matrix_summary")
+    @patch("battlesnake_harness.ab_test.ensure_dashboard_running")
+    @patch("battlesnake_harness.ab_test.print_matrix_summary")
     def test_parity_fails_loudly_if_pool_cannot_run(
         self, mock_summary, mock_dash_fn
     ):
@@ -50,8 +50,8 @@ class TestPoolGateEnforcement(unittest.TestCase):
         mock_dash_fn.return_value = mock_dash
 
         # Point PROJECT_ROOT and DEFAULT_POOL_CONFIG_PATH to empty temp dir with NO pool_snakes.json
-        with patch("ab_test.PROJECT_ROOT", self.temp_dir):
-            with patch("ab_test.DEFAULT_POOL_CONFIG_PATH", self.temp_dir / "nonexistent_pool.json"):
+        with patch("battlesnake_harness.ab_test.PROJECT_ROOT", self.temp_dir):
+            with patch("battlesnake_harness.ab_test.DEFAULT_POOL_CONFIG_PATH", self.temp_dir / "nonexistent_pool.json"):
                 with self.assertRaises(RuntimeError) as ctx:
                     run_ab_test_engine(
                         desc="Refactor test",
@@ -64,10 +64,10 @@ class TestPoolGateEnforcement(unittest.TestCase):
         mock_dash.set_finished.assert_called_once()
         self.assertEqual(mock_dash.set_finished.call_args.kwargs["stop_type"], "FAILED")
 
-    @patch("ab_test.ensure_dashboard_running")
-    @patch("ab_test.print_matrix_summary")
-    @patch("ab_test.run_pool_stage")
-    @patch("ab_test._run_single_mode_simulation")
+    @patch("battlesnake_harness.ab_test.ensure_dashboard_running")
+    @patch("battlesnake_harness.ab_test.print_matrix_summary")
+    @patch("battlesnake_harness.ab_test.run_pool_stage")
+    @patch("battlesnake_harness.ab_test._run_single_mode_simulation")
     def test_pool_revert_rejects_without_self_play(
         self, mock_sim, mock_pool_stage, mock_summary, mock_dash_fn
     ):
@@ -86,7 +86,7 @@ class TestPoolGateEnforcement(unittest.TestCase):
             "replicated": False,
         }
 
-        with patch("ab_test.PROJECT_ROOT", self.temp_dir):
+        with patch("battlesnake_harness.ab_test.PROJECT_ROOT", self.temp_dir):
             run_ab_test_engine(
                 desc="Regressed candidate",
                 modes="standard",
@@ -102,9 +102,9 @@ class TestPoolGateEnforcement(unittest.TestCase):
         self.assertEqual(args[2], "REVERT")
         self.assertEqual(args[0], "POOL_FAILED")
 
-    @patch("ab_test.ensure_dashboard_running")
-    @patch("ab_test.print_matrix_summary")
-    @patch("ab_test.run_pool_stage")
+    @patch("battlesnake_harness.ab_test.ensure_dashboard_running")
+    @patch("battlesnake_harness.ab_test.print_matrix_summary")
+    @patch("battlesnake_harness.ab_test.run_pool_stage")
     def test_parity_pool_pass_proceeds_to_self_play_and_records_pool_data(
         self, mock_pool_stage, mock_summary, mock_dash_fn
     ):
@@ -147,8 +147,8 @@ class TestPoolGateEnforcement(unittest.TestCase):
             "csv_path": "fake.csv",
         }
 
-        with patch("ab_test.PROJECT_ROOT", self.temp_dir):
-            with patch("ab_test._run_single_mode_simulation", return_value=parity_result):
+        with patch("battlesnake_harness.ab_test.PROJECT_ROOT", self.temp_dir):
+            with patch("battlesnake_harness.ab_test._run_single_mode_simulation", return_value=parity_result):
                 run_ab_test_engine(
                     desc="Refactor test",
                     modes="standard",
@@ -165,9 +165,9 @@ class TestPoolGateEnforcement(unittest.TestCase):
         self.assertEqual(args[0], "MATRIX_COMPLETE")
         self.assertEqual(args[2], "PARITY")
 
-    @patch("ab_test.ensure_dashboard_running")
-    @patch("ab_test.print_matrix_summary")
-    @patch("ab_test.run_pool_stage")
+    @patch("battlesnake_harness.ab_test.ensure_dashboard_running")
+    @patch("battlesnake_harness.ab_test.print_matrix_summary")
+    @patch("battlesnake_harness.ab_test.run_pool_stage")
     def test_improvement_requires_self_play_improvement(
         self, mock_pool_stage, mock_summary, mock_dash_fn
     ):
@@ -211,8 +211,8 @@ class TestPoolGateEnforcement(unittest.TestCase):
         }
 
         # Case 1: All modes parity -> REVERT
-        with patch("ab_test.PROJECT_ROOT", self.temp_dir):
-            with patch("ab_test._run_single_mode_simulation", return_value=parity_result):
+        with patch("battlesnake_harness.ab_test.PROJECT_ROOT", self.temp_dir):
+            with patch("battlesnake_harness.ab_test._run_single_mode_simulation", return_value=parity_result):
                 run_ab_test_engine(
                     desc="Eval improvement candidate",
                     modes="standard",
@@ -231,8 +231,8 @@ class TestPoolGateEnforcement(unittest.TestCase):
         keep_result["var_win_share"] = 32.0
         keep_result["z_score"] = 2.4
 
-        with patch("ab_test.PROJECT_ROOT", self.temp_dir):
-            with patch("ab_test._run_single_mode_simulation", return_value=keep_result):
+        with patch("battlesnake_harness.ab_test.PROJECT_ROOT", self.temp_dir):
+            with patch("battlesnake_harness.ab_test._run_single_mode_simulation", return_value=keep_result):
                 run_ab_test_engine(
                     desc="Eval improvement candidate",
                     modes="standard",
@@ -244,9 +244,9 @@ class TestPoolGateEnforcement(unittest.TestCase):
         self.assertEqual(args[2], "KEEP")
         self.assertEqual(args[0], "MATRIX_COMPLETE")
 
-    @patch("ab_test.ensure_dashboard_running")
-    @patch("ab_test.print_matrix_summary")
-    @patch("ab_test.run_pool_stage")
+    @patch("battlesnake_harness.ab_test.ensure_dashboard_running")
+    @patch("battlesnake_harness.ab_test.print_matrix_summary")
+    @patch("battlesnake_harness.ab_test.run_pool_stage")
     def test_improvement_confirmed_switches_remaining_modes_to_parity_seal(
         self, mock_pool_stage, mock_summary, mock_dash_fn
     ):
@@ -308,8 +308,8 @@ class TestPoolGateEnforcement(unittest.TestCase):
             calls.append(kwargs.get("improvement_already_confirmed"))
             return make_result(kwargs["mode"], "KEEP" if len(calls) == 1 else "PARITY")
 
-        with patch("ab_test.PROJECT_ROOT", self.temp_dir):
-            with patch("ab_test._run_single_mode_simulation", side_effect=fake_run):
+        with patch("battlesnake_harness.ab_test.PROJECT_ROOT", self.temp_dir):
+            with patch("battlesnake_harness.ab_test._run_single_mode_simulation", side_effect=fake_run):
                 run_ab_test_engine(
                     desc="Eval improvement candidate",
                     modes="duel,standard",
@@ -330,8 +330,8 @@ class TestPoolGateEnforcement(unittest.TestCase):
             calls.append(kwargs.get("improvement_already_confirmed"))
             return make_result(kwargs["mode"], "PARITY")
 
-        with patch("ab_test.PROJECT_ROOT", self.temp_dir):
-            with patch("ab_test._run_single_mode_simulation", side_effect=fake_run_2):
+        with patch("battlesnake_harness.ab_test.PROJECT_ROOT", self.temp_dir):
+            with patch("battlesnake_harness.ab_test._run_single_mode_simulation", side_effect=fake_run_2):
                 run_ab_test_engine(
                     desc="Eval improvement candidate",
                     modes="duel,standard",
@@ -342,9 +342,9 @@ class TestPoolGateEnforcement(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertTrue(all(calls))
 
-    @patch("ab_test.ensure_dashboard_running")
-    @patch("ab_test.print_matrix_summary")
-    @patch("ab_test.run_pool_stage")
+    @patch("battlesnake_harness.ab_test.ensure_dashboard_running")
+    @patch("battlesnake_harness.ab_test.print_matrix_summary")
+    @patch("battlesnake_harness.ab_test.run_pool_stage")
     def test_rule3_parity_run_runs_pool_unconditionally(
         self, mock_pool_stage, mock_summary, mock_dash_fn
     ):
@@ -383,8 +383,8 @@ class TestPoolGateEnforcement(unittest.TestCase):
             "csv_path": "fake.csv",
         }
 
-        with patch("ab_test.PROJECT_ROOT", self.temp_dir):
-            with patch("ab_test._run_single_mode_simulation", return_value=parity_result):
+        with patch("battlesnake_harness.ab_test.PROJECT_ROOT", self.temp_dir):
+            with patch("battlesnake_harness.ab_test._run_single_mode_simulation", return_value=parity_result):
                 run_ab_test_engine(
                     desc="fix: avoid illegal corner trap",
                     modes="standard",
@@ -434,7 +434,7 @@ class TestPoolGateEnforcement(unittest.TestCase):
             }
 
         mock_dash = MagicMock()
-        with patch("ab_test._pool_worker_init"), patch("ab_test._pool_worker_run", side_effect=mock_worker_run):
+        with patch("battlesnake_harness.ab_test._pool_worker_init"), patch("battlesnake_harness.ab_test._pool_worker_run", side_effect=mock_worker_run):
             mode_stats, all_games, opps, unrun_modes = execute_pool_evaluation_round(
                 pool_snakes=pool_snakes,
                 active_matrix=active_matrix,
@@ -473,7 +473,7 @@ class TestPoolGateEnforcement(unittest.TestCase):
 
         # (b) Also verifies Point 2: applies to Fresh-Seed Replication round
         mock_dash.reset_mock()
-        with patch("ab_test._pool_worker_init"), patch("ab_test._pool_worker_run", side_effect=mock_worker_run):
+        with patch("battlesnake_harness.ab_test._pool_worker_init"), patch("battlesnake_harness.ab_test._pool_worker_run", side_effect=mock_worker_run):
             rep_stats, rep_games, rep_opps, rep_unrun = execute_pool_evaluation_round(
                 pool_snakes=pool_snakes,
                 active_matrix=active_matrix,
@@ -519,7 +519,7 @@ class TestPoolGateEnforcement(unittest.TestCase):
                     "diff": 0.0,
                 }
 
-        with patch("ab_test._pool_worker_init"), patch("ab_test._pool_worker_run", side_effect=mock_worker_run):
+        with patch("battlesnake_harness.ab_test._pool_worker_init"), patch("battlesnake_harness.ab_test._pool_worker_run", side_effect=mock_worker_run):
             mode_stats, all_games, opps, unrun_modes = execute_pool_evaluation_round(
                 pool_snakes=pool_snakes,
                 active_matrix=active_matrix,
@@ -581,8 +581,8 @@ class TestPoolGateEnforcement(unittest.TestCase):
             calls.append(kwargs.get("target"))
             return original(*args, **kwargs)
 
-        with patch("ab_test._pool_worker_init"), patch("ab_test._pool_worker_run", side_effect=mock_worker_run), patch(
-            "ab_test.check_pool_verdict_seal", side_effect=spy
+        with patch("battlesnake_harness.ab_test._pool_worker_init"), patch("battlesnake_harness.ab_test._pool_worker_run", side_effect=mock_worker_run), patch(
+            "battlesnake_harness.ab_test.check_pool_verdict_seal", side_effect=spy
         ):
             mode_stats, _, _, _ = execute_pool_evaluation_round(
                 pool_snakes=pool_snakes,
@@ -600,8 +600,8 @@ class TestPoolGateEnforcement(unittest.TestCase):
         self.assertIn("PARITY", calls)
         self.assertEqual(calls[-1], "PARITY")
 
-    @patch("ab_test.requests.get")
-    @patch("ab_test.zoo_adapter.register_pool")
+    @patch("battlesnake_harness.ab_test.requests.get")
+    @patch("battlesnake_harness.ab_test.zoo_adapter.register_pool")
     def test_run_pool_stage_fast_abort_stop_reason_and_not_run_records(self, mock_reg, mock_get):
         """run_pool_stage stop_reason names aborting mode with z and delta, notes unrun modes, and records NOT_RUN."""
         mock_resp = MagicMock()
@@ -642,7 +642,7 @@ class TestPoolGateEnforcement(unittest.TestCase):
                 "diff": -1.0,
             }
 
-        with patch("ab_test._pool_worker_init"), patch("ab_test._pool_worker_run", side_effect=mock_worker_run):
+        with patch("battlesnake_harness.ab_test._pool_worker_init"), patch("battlesnake_harness.ab_test._pool_worker_run", side_effect=mock_worker_run):
             res = run_pool_stage(
                 pool_config_path=str(pool_file),
                 active_matrix=active_matrix,
@@ -679,8 +679,8 @@ class TestPoolGateEnforcement(unittest.TestCase):
         self.assertEqual(pool_data[2]["status"], "NOT_RUN")
         self.assertEqual(pool_data[2]["games"], 0)
 
-    @patch("ab_test.requests.get")
-    @patch("ab_test.zoo_adapter.register_pool")
+    @patch("battlesnake_harness.ab_test.requests.get")
+    @patch("battlesnake_harness.ab_test.zoo_adapter.register_pool")
     def test_run_pool_stage_no_revert_success(self, mock_reg, mock_get):
         """run_pool_stage with no reverts completes successfully across all modes without NOT_RUN."""
         mock_resp = MagicMock()
@@ -707,7 +707,7 @@ class TestPoolGateEnforcement(unittest.TestCase):
                 "diff": 0.0,
             }
 
-        with patch("ab_test._pool_worker_init"), patch("ab_test._pool_worker_run", side_effect=mock_worker_run):
+        with patch("battlesnake_harness.ab_test._pool_worker_init"), patch("battlesnake_harness.ab_test._pool_worker_run", side_effect=mock_worker_run):
             res = run_pool_stage(
                 pool_config_path=str(pool_file),
                 active_matrix=active_matrix,

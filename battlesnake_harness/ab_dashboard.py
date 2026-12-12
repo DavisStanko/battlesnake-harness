@@ -36,14 +36,14 @@ import webbrowser
 from pathlib import Path
 from typing import Tuple, Dict, Any, Optional, List, Set
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 # 500 ms, the arena move limit.
 DEFAULT_TIME_MS = 500
 
-MODE_TIMINGS_FILE = Path(__file__).resolve().parent / "mode_timings.json"
+MODE_TIMINGS_FILE = Path(__file__).resolve().parent.parent / "mode_timings.json"
 _MODE_TIMINGS_CACHE: Optional[list] = None
 _MODE_TIMINGS_MTIME: float = 0.0
 
@@ -7164,10 +7164,10 @@ class DashboardClient:
 def ensure_dashboard_running(port: int = 8888, timeout_seconds: int = 600) -> DashboardClient:
     client = DashboardClient(port=port)
     if not client.is_running():
-        script_path = str(Path(__file__).resolve())
-        cmd = [sys.executable, script_path, "--port", str(port), "--timeout", str(timeout_seconds)]
+        pkg_root = Path(__file__).resolve().parent.parent
+        cmd = [sys.executable, "-m", "battlesnake_harness.ab_dashboard", "--port", str(port), "--timeout", str(timeout_seconds)]
 
-        subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        subprocess.Popen(cmd, cwd=str(pkg_root), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
         start_t = time.time()
         while time.time() - start_t < 3.0:

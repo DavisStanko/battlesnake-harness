@@ -5,7 +5,7 @@ import unittest
 # Ensure project root is on sys.path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from simulator import (
+from battlesnake_harness.simulator import (
     simulate_turn,
     ELIMINATED_BY_COLLISION,
     ELIMINATED_BY_HEAD_COLLISION,
