@@ -175,9 +175,6 @@ def calculate_eta(
     min_stable_games: int = 20,
     depth_data: Optional[dict] = None,
     unit_tests_data: Optional[dict] = None,
-    pool_data: Optional[dict] = None,
-    include_pool_stage: bool = False,
-    pool_games_per_mode: int = 50,
     current_rate_games: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
@@ -317,7 +314,6 @@ def calculate_eta(
     # ── Stage 4: Zoo Pool Gate Modes / Queued Stage 4 Self-Play Matrix Modes ──
     rem_pool_sec = 0.0
     pool_breakdown = []
-    medians_pool = get_mode_medians(timings, target_run_type="pool") if timings else {}
 
     if run_type == "pool":
         rem_pool_sec = rem_matrix_sec
@@ -338,28 +334,9 @@ def calculate_eta(
                 "rate_source": "history" if m_name in medians else "default",
                 "eta_seconds": round(mode_eta, 1),
             })
-    elif include_pool_stage and run_type in ("self", "unit", "depth"):
-        # Pool gate is queued for after self-play
-        target_pool_modes = [str(item.get("mode", "")).strip().lower() for item in (matrix_progress or []) if item.get("mode")]
-        if not target_pool_modes:
-            target_pool_modes = ["constrictor", "royale", "duel", "standard"]
-        for m_name in target_pool_modes:
-            spg = medians_pool.get(m_name) or DEFAULT_POOL_RATES.get(m_name, 12.0)
-            p_left = pool_games_per_mode * 2
-            m_eta = p_left * spg
-            rem_pool_sec += m_eta
-            pool_breakdown.append({
-                "mode": m_name,
-                "stage": "pool",
-                "games_left": p_left,
-                "rate_spg": round(spg, 3),
-                "rate_source": "history" if m_name in medians_pool else "default",
-                "eta_seconds": round(m_eta, 1),
-            })
-
     # ── Full Suite Total ETA ──
     total_suite_eta = rem_unit_sec + rem_depth_sec + rem_matrix_sec + rem_pool_sec
-    eta_available = bool(modes_to_calc) or has_valid_rate or rem_depth_sec > 0 or rem_unit_sec > 0 or rem_pool_sec > 0 or include_pool_stage
+    eta_available = bool(modes_to_calc) or has_valid_rate or rem_depth_sec > 0 or rem_unit_sec > 0 or rem_pool_sec > 0
     final_eta = round(total_suite_eta, 1) if eta_available else None
 
     # Combined breakdown for callers and UI
@@ -2652,9 +2629,6 @@ class DashboardState:
                         run_type=getattr(self, "run_type", "self"),
                         depth_data=getattr(self, "depth_data", None),
                         unit_tests_data=getattr(self, "unit_tests_data", None),
-                        pool_data=getattr(self, "pool_data", None),
-                        include_pool_stage=(bool(getattr(self, "pool_enabled", False)) and getattr(self, "run_type", "self") in ("self", "unit", "depth")),
-                        pool_games_per_mode=getattr(self, "pool_games_per_mode", 50),
                     )
                 else:
                     eta_info = {"total_eta_seconds": None, "has_history": False, "is_stable": False, "breakdown": []}
