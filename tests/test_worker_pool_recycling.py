@@ -15,14 +15,14 @@ from unittest.mock import MagicMock, patch
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "../.."))
 
-import battlesnake_harness.ab_test as ab_test
-from battlesnake_harness.ab_test import (
+import ab_test as ab_test
+from ab_test import (
     STRATEGY_BASELINE,
     STRATEGY_VARIANT,
     _run_single_mode_simulation,
     create_worker_pool,
 )
-from battlesnake_harness.ab_dashboard import DashboardClient
+from ab_dashboard import DashboardClient
 
 
 class _InlineResultIterator:
@@ -89,7 +89,7 @@ class TestWorkerPoolRecycling(unittest.TestCase):
                     "var_avg_depth": 5.0,
                 }
 
-            with patch("battlesnake_harness.ab_test.simulate_single_game", side_effect=mock_game):
+            with patch("ab_test.simulate_single_game", side_effect=mock_game):
                 res1 = _run_single_mode_simulation(
                     mode="duel",
                     mode_name="Duel 1v1",
@@ -159,8 +159,8 @@ class TestWorkerPoolRecycling(unittest.TestCase):
             }
 
         local_pool = _InlinePool()
-        with patch("battlesnake_harness.ab_test.simulate_single_game", side_effect=mock_game), patch(
-            "battlesnake_harness.ab_test.create_worker_pool", return_value=local_pool
+        with patch("ab_test.simulate_single_game", side_effect=mock_game), patch(
+            "ab_test.create_worker_pool", return_value=local_pool
         ) as create_pool:
             # Calling with pool=None creates a local pool and cleans it up
             res = _run_single_mode_simulation(

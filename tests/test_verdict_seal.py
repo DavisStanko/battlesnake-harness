@@ -19,7 +19,7 @@ import io
 import random
 import unittest
 
-from battlesnake_harness.ab_test import (
+from ab_test import (
     ACHIEVABLE_DIFFS_4P,
     _pool_final_decision,
     classify_max_games_outcome,
@@ -216,7 +216,7 @@ class TestSyntheticVerdictSeal(unittest.TestCase):
         Simulates games under PARITY target with verdict seal check active
         vs check disabled. Asserts produced verdicts are identical across all scenarios.
         """
-        from battlesnake_harness.ab_test import classify_max_games_outcome
+        from ab_test import classify_max_games_outcome
 
         scenarios = [
             # Scenario 1: High positive performance -> KEEP

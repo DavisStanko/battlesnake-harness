@@ -14,7 +14,7 @@ import threading
 import unittest
 from typing import Any, Dict
 
-from battlesnake_harness import zoo_adapter
+import zoo_adapter
 
 
 class TestZooAdapterConnection(unittest.TestCase):

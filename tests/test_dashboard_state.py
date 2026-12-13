@@ -7,7 +7,7 @@ Runs in <1 second (rendering/calculation tests only, zero screenshots).
 
 import time
 import unittest
-from battlesnake_harness.ab_dashboard import (
+from ab_dashboard import (
     DASHBOARD_HTML,
     DashboardState,
     calculate_eta,

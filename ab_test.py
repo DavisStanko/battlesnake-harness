@@ -48,7 +48,7 @@ import time
 from typing import Any, Dict, List, Optional, Tuple, Sequence
 
 # Ensure harness and project root are on sys.path
-HARNESS_DIR = Path(__file__).resolve().parent.parent
+HARNESS_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = HARNESS_DIR.parent if (HARNESS_DIR.parent / "strategies").exists() else HARNESS_DIR
 if str(HARNESS_DIR) not in sys.path:
     sys.path.insert(0, str(HARNESS_DIR))
@@ -58,9 +58,9 @@ if str(PROJECT_ROOT) not in sys.path:
 import importlib
 import importlib.util
 
-from battlesnake_harness.ab_dashboard import DashboardClient, ensure_dashboard_running
-from battlesnake_harness.simulator import simulate_turn
-import battlesnake_harness.zoo_adapter as zoo_adapter
+from ab_dashboard import DashboardClient, ensure_dashboard_running
+from simulator import simulate_turn
+import zoo_adapter as zoo_adapter
 
 if (HARNESS_DIR.parent / "strategies").exists():
     DEFAULT_BASELINE_MODULE: str = "strategies.strategy_baseline"
@@ -1620,7 +1620,7 @@ def find_battlesnake_cli() -> str:
 
 
 def find_python_interpreter() -> str:
-    venv_python = Path(__file__).resolve().parent.parent / ".venv" / "bin" / "python"
+    venv_python = Path(__file__).resolve().parent / ".venv" / "bin" / "python"
     if venv_python.exists():
         return str(venv_python)
     return sys.executable
@@ -2595,7 +2595,7 @@ def run_ab_test_engine(
             if target == "IMPROVEMENT" and res.get("decision") == "KEEP":
                 improvement_confirmed = True
             total_games_all += res["total_played"]
-            from battlesnake_harness.ab_dashboard import append_mode_timing
+            from ab_dashboard import append_mode_timing
             append_mode_timing(
                 mode=res["mode"],
                 run_type="self",
@@ -2981,7 +2981,7 @@ def execute_pool_evaluation_round(
 
         t_mode_elapsed = time.perf_counter() - t_mode_start
         try:
-            from battlesnake_harness.ab_dashboard import append_mode_timing
+            from ab_dashboard import append_mode_timing
             append_mode_timing(
                 mode=m_mode,
                 run_type="pool",
