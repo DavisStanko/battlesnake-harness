@@ -165,7 +165,9 @@ class TestDashboardStateDerivation(unittest.TestCase):
 class TestDashboardCalculations(unittest.TestCase):
     """Test completeness line and interrupted stage detection."""
 
-    def test_self_play_eta_includes_queued_pool_without_timing_history(self):
+    def test_self_play_eta_excludes_completed_pool_stage(self):
+        # The pipeline runs the Zoo Pool Gate before self-play, so self-play ETA
+        # must not count the pool stage again.
         eta = calculate_eta(
             matrix_progress=[
                 {"mode": "standard", "status": "RUNNING", "games": 30, "max_games": 200},
@@ -178,13 +180,10 @@ class TestDashboardCalculations(unittest.TestCase):
             mode_timings=[],
             unit_tests_data={"status": "PASSED"},
             depth_data={"passed": True, "duration_sec": 24},
-            include_pool_stage=True,
         )
 
-        self.assertGreater(eta["stage_etas"]["pool"], 0)
-        self.assertEqual(len([item for item in eta["breakdown"] if item.get("stage") == "pool"]), 1)
-        pool_mode = next(item for item in eta["breakdown"] if item.get("stage") == "pool")
-        self.assertEqual(pool_mode["games_left"], 100)
+        self.assertEqual(eta["stage_etas"]["pool"], 0)
+        self.assertEqual([item for item in eta["breakdown"] if item.get("stage") == "pool"], [])
 
     def test_pool_progress_separates_replication_rate_from_cumulative_games(self):
         state = DashboardState()
