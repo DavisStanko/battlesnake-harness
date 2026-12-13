@@ -1,5 +1,4 @@
 {
-  "_comment": "Copy to opponents.json (gitignored) and fill in your own opponents. At least 4 per mode, 6 is the target. Self-host from public repos where possible. Only use a public endpoint the owner documents, and stay inside sane rate limits. Do not publish your list: if everyone uses the same snakes, those endpoints get hammered.",
   "constrictor": [
     {"name": "example-snake-1", "url": "http://localhost:9001"},
     {"name": "example-snake-2", "url": "http://localhost:9002"},
