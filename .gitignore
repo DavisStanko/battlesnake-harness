@@ -23,3 +23,6 @@ ab_results/
 # Book snapshots
 constrictor_opening_book*.json
 triage_fixtures/
+
+# Private opponent list: supply your own, never commit it
+opponents.json
