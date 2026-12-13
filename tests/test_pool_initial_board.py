@@ -1,6 +1,6 @@
 import unittest
 
-from battlesnake_harness.ab_test import _setup_pool_initial_board
+from ab_test import _setup_pool_initial_board
 
 
 class TestPoolInitialBoard(unittest.TestCase):

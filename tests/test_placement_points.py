@@ -15,7 +15,7 @@ import unittest
 from unittest.mock import patch
 from typing import Dict, Any, List
 
-from battlesnake_harness.ab_test import (
+from ab_test import (
     compute_placement_points,
     simulate_single_game,
     simulate_single_pool_game,
@@ -91,8 +91,8 @@ class TestPlacementPoints(unittest.TestCase):
                 survivors = list(snakes)
             return board, survivors
 
-        with patch("battlesnake_harness.ab_test.simulate_turn", side_effect=mock_simulate_turn):
-            with patch("battlesnake_harness.ab_test._run_timed_move", return_value=("up", 0.001)):
+        with patch("ab_test.simulate_turn", side_effect=mock_simulate_turn):
+            with patch("ab_test._run_timed_move", return_value=("up", 0.001)):
                 res = simulate_single_game(game_num=1, seed=12345, mode="standard")
 
         # Candidate lost the game
@@ -126,8 +126,8 @@ class TestPlacementPoints(unittest.TestCase):
                 survivors = list(snakes)
             return board, survivors
 
-        with patch("battlesnake_harness.ab_test.simulate_turn", side_effect=mock_simulate_turn):
-            with patch("battlesnake_harness.ab_test._run_timed_move", return_value=("up", 0.001)):
+        with patch("ab_test.simulate_turn", side_effect=mock_simulate_turn):
+            with patch("ab_test._run_timed_move", return_value=("up", 0.001)):
                 res = simulate_single_game(game_num=2, seed=12345, mode="standard")
 
         # Candidate lost the game
@@ -173,9 +173,9 @@ class TestPlacementPoints(unittest.TestCase):
             def choose_move(*args, **kwargs):
                 return "up"
 
-        with patch("battlesnake_harness.ab_test.zoo_adapter.start"), patch("battlesnake_harness.ab_test.zoo_adapter.choose_move", return_value="up"):
-            with patch("battlesnake_harness.ab_test.simulate_turn", side_effect=mock_simulate_turn):
-                with patch("battlesnake_harness.ab_test._run_timed_move", return_value=("up", 0.001)):
+        with patch("ab_test.zoo_adapter.start"), patch("ab_test.zoo_adapter.choose_move", return_value="up"):
+            with patch("ab_test.simulate_turn", side_effect=mock_simulate_turn):
+                with patch("ab_test._run_timed_move", return_value=("up", 0.001)):
                     res = simulate_single_pool_game(
                         game_num=1,
                         seed=42,
@@ -190,7 +190,7 @@ class TestPlacementPoints(unittest.TestCase):
         self.assertEqual(res["placement_pts"], 2.0)
 
     def test_dashboard_format_mode_stat_line_with_placement_points(self):
-        from battlesnake_harness.ab_dashboard import (
+        from ab_dashboard import (
             format_mode_stat_line,
             get_history_matrix_mode,
             get_history_pool_mode,
@@ -258,8 +258,8 @@ class TestPlacementPoints(unittest.TestCase):
         self.assertIn("1.90/2.00", cell)
 
     def test_self_play_duel_delta_is_full_head_to_head_gap(self):
-        from battlesnake_harness.ab_test import self_play_delta_pct
-        from battlesnake_harness.ab_dashboard import (
+        from ab_test import self_play_delta_pct
+        from ab_dashboard import (
             get_history_matrix_mode,
             self_play_delta_pct as dashboard_self_play_delta_pct,
         )
@@ -289,7 +289,7 @@ class TestPlacementPoints(unittest.TestCase):
 
     def test_candidate_converts_4ths_into_2nds_with_zero_wins_passes_parity_on_points(self):
         """A candidate that converts 4ths into 2nds with zero wins passes PARITY on points while win share is flat."""
-        from battlesnake_harness.ab_test import (
+        from ab_test import (
             compute_points_z_score,
             compute_z_score,
             classify_max_games_outcome,
@@ -350,7 +350,7 @@ class TestPlacementPoints(unittest.TestCase):
 
     def test_pool_gate_4player_verdict_uses_points_difference(self):
         """In 4-player modes, pool gate verdict is decided on paired difference in placement points."""
-        from battlesnake_harness.ab_test import execute_pool_evaluation_round
+        from ab_test import execute_pool_evaluation_round
         from unittest.mock import patch, MagicMock
 
         pool_snakes = [{"slug": "bot_a"}, {"slug": "bot_b"}, {"slug": "bot_c"}]
@@ -375,7 +375,7 @@ class TestPlacementPoints(unittest.TestCase):
             g, seed, mode, opps = task
             return mock_results[g - 1]
 
-        with patch("battlesnake_harness.ab_test._pool_worker_init"), patch("battlesnake_harness.ab_test._pool_worker_run", side_effect=mock_worker_run):
+        with patch("ab_test._pool_worker_init"), patch("ab_test._pool_worker_run", side_effect=mock_worker_run):
             mode_stats, all_games, opps, unrun_modes = execute_pool_evaluation_round(
                 pool_snakes=pool_snakes,
                 active_matrix=active_matrix,

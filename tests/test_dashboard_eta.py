@@ -9,7 +9,7 @@ import tempfile
 import time
 import unittest
 
-from battlesnake_harness.ab_dashboard import (
+from ab_dashboard import (
     append_mode_timing,
     load_mode_timings,
     get_mode_medians,
