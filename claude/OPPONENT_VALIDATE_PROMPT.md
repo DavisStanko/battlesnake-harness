@@ -50,7 +50,7 @@ Every test game has four snakes: my variant, my baseline, and two opponents from
 - Finalists: at least 150 appearances.
 - For each candidate record "baseline ahead" (share of games where a baseline copy finishes ahead of it, ties count half), the baseline's average points, and the candidate's timeouts. Report the uncertainty (about ±4 points at 150 appearances).
 
-**Step 5. Choose.** Per mode pick 6 snakes that meet the strength targets, come from different authors (at most one per author), pass the timeout rules, and can be self-hosted if possible.
+**Step 5. Choose.** Per mode pick 6 snakes that meet the strength targets, pass the timeout rules, and can be self-hosted if possible.
 
 **Step 6. Final check.** Per mode, play at least 300 games with two baseline copies and two opponents drawn from your final list, pair rotation as even as you can, seats randomized. Check:
 - the baseline averages 0.9-1.3 points,
