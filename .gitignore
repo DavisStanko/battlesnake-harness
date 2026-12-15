@@ -8,7 +8,6 @@ venv/
 env/
 
 # Local A/B Test Artifacts & Runtime Configs
-mode_timings.json
 pool_snakes.json
 pool.json
 ab_results/

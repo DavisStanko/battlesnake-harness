@@ -16,7 +16,7 @@ Statistically rigorous A/B testing harness and in-process simulation engine for 
 - **Sequential testing with a moving boundary.** Results are checked after every game from game 30. The evidence bar starts very high and falls smoothly to one final threshold at game 800. See [Statistics](#statistics).
 - **Target-driven questions.** Every run declares a target (IMPROVEMENT or PARITY). The target decides which question each mode asks.
 - **Early exit that never changes a verdict.** A proven seal stops a mode when no future game can change what the run needs.
-- **Live web dashboard** with persistent per-mode timing history and total-run ETA.
+- **Live web dashboard** with live ETA for the running mode.
 
 ## Statistical soundness: reference for agents and reviewers
 
@@ -413,7 +413,7 @@ The two opponents in each game are the existing local pool implementations from 
 
 The harness uses the lightweight pool snakes whose move computation is negligible next to local minimax compute. Pool move requests are fired async at turn open in parallel with the shared local-move work queue. The benchmark reports pool compute share.
 
-## Web Dashboard & Blended Multi-Mode ETA
+## Web Dashboard & Live ETA
 
 The live dashboard (`ab_dashboard.py`) runs at `http://localhost:8888`:
 
@@ -425,8 +425,7 @@ python ab_dashboard.py --port 8888
 - **Standardized Chip Taxonomy:**
   - **Individual Rows & Stage Rail:** Strictly `QUEUED` (neutral grey), `WORSE` (red), `BETTER` (green), and `EQUAL` (amber/yellow). `EQUAL` means "no difference detected", not "proven equal".
   - **Header Status Badge:** Displays the overall run status: `IDLE`, `RUNNING`, `WORSE`, `BETTER`, or `EQUAL` alongside the target chip (`🎯 PARITY`, `🎯 IMPROVEMENT`, etc.).
-- **Persistent Timing History:** Completed mode durations are appended to `mode_timings.json`.
-- **Total Run ETA:** Blends the active mode's live pace (once at least 20 games have finished) with historical medians for the upcoming modes.
+- **Live ETA:** Computed from the running mode's pace as `games / elapsed * games left`. Blank when nothing is running.
 
 ## Strategy Interface
 
