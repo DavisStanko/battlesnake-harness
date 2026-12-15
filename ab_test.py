@@ -558,11 +558,6 @@ class DashboardReporter:
         if m["games"] > 0:
             m["mean_d"] = round(res["sum_d"] / m["games"], 4)
         self._post()
-        if self.dashboard is not None:
-            try:
-                self.dashboard.record_mode(mode, res["games"], mode_wall)
-            except Exception:
-                pass
 
     def finish_run(self, verdict: str) -> None:
         self.verdict = verdict

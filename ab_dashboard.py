@@ -8,28 +8,25 @@ ab_dashboard.py — Single-screen live dashboard for the three-mode harness.
 One stage, one Self-Play Matrix card with three rows (Constrictor, Royale, Standard).
 No pool card, no duel row. Chips: QUEUED / BETTER / WORSE / EQUAL.
 Header status: IDLE / RUNNING / WORSE / BETTER / EQUAL with the target chip.
-Persistent per-mode timing history in mode_timings.json; total-run ETA blends the
-active mode's live pace (after 20 games) with historical medians for upcoming modes.
+ETA is computed live from the active mode's pace: (games / elapsed) * games left.
+Blank when nothing is running.
 """
 from __future__ import annotations
 
 import argparse
 import json
 import os
-import statistics
 import subprocess
 import sys
 import threading
 import time
 import urllib.request
-from collections import defaultdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
 HARNESS_DIR = Path(__file__).resolve().parent
-DEFAULT_TIMINGS_PATH = HARNESS_DIR / "mode_timings.json"
 
 MODES: List[str] = ["constrictor", "royale", "standard"]
 MODE_LABELS: Dict[str, str] = {
@@ -37,112 +34,44 @@ MODE_LABELS: Dict[str, str] = {
     "royale": "Royale 4P",
     "standard": "Standard 4P",
 }
-DEFAULT_SECONDS_PER_GAME: Dict[str, float] = {
-    "constrictor": 1.2,
-    "royale": 4.8,
-    "standard": 23.0,
-}
-MIN_LIVE_GAMES = 20
 FAVICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><text x="50" y="50" dominant-baseline="central" text-anchor="middle" font-size="80">🐍</text></svg>"""
 VERDICT_CHIP = {"KEEP": "BETTER", "REVERT": "WORSE", "PARITY": "EQUAL", "NOT_WORSE": "EQUAL"}
 
 
-# --------------------------------------------------------------------------- timing history
-def load_mode_timings(path: Optional[Any] = None) -> List[Dict[str, Any]]:
-    p = Path(path) if path is not None else DEFAULT_TIMINGS_PATH
-    if not p.is_file():
-        return []
-    try:
-        data = json.loads(p.read_text())
-    except Exception:
-        return []
-    return data if isinstance(data, list) else []
-
-
-def append_mode_timing(mode: str, games: int, elapsed_seconds: float,
-                       path: Optional[Any] = None) -> List[Dict[str, Any]]:
-    if mode not in MODES or int(games) <= 0 or float(elapsed_seconds) <= 0:
-        return load_mode_timings(path)
-    p = Path(path) if path is not None else DEFAULT_TIMINGS_PATH
-    timings = load_mode_timings(p)
-    timings.append({
-        "mode": mode,
-        "games": int(games),
-        "elapsed_seconds": round(float(elapsed_seconds), 3),
-        "recorded_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-    })
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(timings, indent=1))
-    return timings
-
-
-def get_mode_medians(timings: Optional[List[Dict[str, Any]]] = None) -> Dict[str, float]:
-    by_mode: Dict[str, List[float]] = defaultdict(list)
-    for entry in timings or []:
-        if not isinstance(entry, dict):
-            continue
-        mode = entry.get("mode")
-        games = entry.get("games")
-        elapsed = entry.get("elapsed_seconds")
-        if mode in MODES and games and games > 0 and elapsed and elapsed > 0:
-            by_mode[mode].append(float(elapsed) / float(games))
-    return {mode: statistics.median(vals) for mode, vals in by_mode.items()}
-
-
 # --------------------------------------------------------------------------- ETA
-def calculate_eta(data: Optional[Dict[str, Any]],
-                  mode_timings: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
-    """Blend active mode live pace (>= MIN_LIVE_GAMES) with historical medians."""
-    timings = mode_timings if mode_timings is not None else load_mode_timings()
-    medians = get_mode_medians(timings)
+def calculate_eta(data: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """ETA from each running mode's live pace: games / time * games left."""
     data = data or {}
     default_max = int(data.get("max_games", 800) or 800)
     modes_by = {m.get("mode"): m for m in data.get("modes", []) if isinstance(m, dict)}
     breakdown: List[Dict[str, Any]] = []
     total = 0.0
-    available = False
-    live_active = False
     for mode in MODES:
         if mode not in modes_by:
             continue
-        m = modes_by.get(mode, {})
-        status = m.get("status", "queued")
-        if status == "done":
+        m = modes_by[mode]
+        if m.get("status") != "running":
             continue
         games = int(m.get("games", 0) or 0)
         max_games = int(m.get("max_games", default_max) or default_max)
         left = max(0, max_games - games)
-        if left <= 0:
-            continue
         wall = m.get("wall_seconds")
-        spg = None
-        source = None
-        if status == "running" and games >= MIN_LIVE_GAMES and wall and wall > 0:
-            spg = float(wall) / games
-            source = "live"
-            live_active = True
-        elif mode in medians:
-            spg = medians[mode]
-            source = "history"
-        elif mode in DEFAULT_SECONDS_PER_GAME:
-            spg = DEFAULT_SECONDS_PER_GAME[mode]
-            source = "default"
-        if spg is None:
+        if games <= 0 or left <= 0 or not wall or wall <= 0:
             continue
-        eta = left * spg
+        rate = games / float(wall)
+        eta = left / rate
         total += eta
-        available = True
         breakdown.append({
             "mode": mode,
             "games_left": left,
-            "seconds_per_game": round(spg, 2),
-            "rate_source": source,
+            "games_per_second": round(rate, 4),
+            "seconds_per_game": round(float(wall) / games, 2),
             "eta_seconds": round(eta, 1),
         })
+    available = bool(breakdown)
     return {
         "total_eta_seconds": round(total, 1) if available else None,
         "eta_available": available,
-        "is_stable": live_active,
         "breakdown": breakdown,
     }
 
@@ -167,9 +96,7 @@ def header_status(data: Optional[Dict[str, Any]]) -> str:
     return "IDLE"
 
 
-def build_api_data(state: Optional[Dict[str, Any]], mode_timings: Optional[List] = None,
-                   timings_path: Optional[Any] = None) -> Dict[str, Any]:
-    timings = mode_timings if mode_timings is not None else load_mode_timings(timings_path)
+def build_api_data(state: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     data = dict(state or {})
     data.setdefault("desc", "")
     data.setdefault("target", "PARITY")
@@ -193,8 +120,7 @@ def build_api_data(state: Optional[Dict[str, Any]], mode_timings: Optional[List]
         modes.append(m)
     data["modes"] = modes
     data["header_status"] = header_status(data)
-    data["eta"] = calculate_eta(data, timings)
-    data["mode_timings"] = timings
+    data["eta"] = calculate_eta(data)
     return data
 
 
@@ -219,8 +145,7 @@ def render_html_with_state(data: Optional[Dict[str, Any]] = None) -> str:
 
 # --------------------------------------------------------------------------- server
 class DashboardServerState:
-    def __init__(self, timings_path: Optional[Any] = None):
-        self.timings_path = Path(timings_path) if timings_path is not None else DEFAULT_TIMINGS_PATH
+    def __init__(self):
         self._lock = threading.Lock()
         self._state: Dict[str, Any] = {}
 
@@ -228,14 +153,10 @@ class DashboardServerState:
         with self._lock:
             self._state = dict(state or {})
 
-    def record_mode(self, mode: str, games: int, elapsed_seconds: float) -> None:
-        with self._lock:
-            append_mode_timing(mode, games, elapsed_seconds, path=self.timings_path)
-
     def api_data(self) -> Dict[str, Any]:
         with self._lock:
             state = dict(self._state)
-        return build_api_data(state, timings_path=self.timings_path)
+        return build_api_data(state)
 
 
 class DashboardHandler(BaseHTTPRequestHandler):
@@ -285,14 +206,6 @@ class DashboardHandler(BaseHTTPRequestHandler):
             state = body.get("data", body) if isinstance(body, dict) else {}
             self.server.dashboard_state.update(state if isinstance(state, dict) else {})
             self._send_json({"ok": True})
-        elif path == "/api/record_mode":
-            try:
-                self.server.dashboard_state.record_mode(
-                    str(body.get("mode")), int(body.get("games", 0)),
-                    float(body.get("elapsed_seconds", 0.0)))
-                self._send_json({"ok": True})
-            except Exception as exc:
-                self._send_json({"ok": False, "error": str(exc)}, 400)
         else:
             self._send_json({"error": "not found"}, 404)
 
@@ -331,10 +244,6 @@ class DashboardClient:
 
     def update(self, state: Dict[str, Any]) -> bool:
         return self._post("/api/update", state)
-
-    def record_mode(self, mode: str, games: int, elapsed_seconds: float) -> bool:
-        return self._post("/api/record_mode", {
-            "mode": mode, "games": games, "elapsed_seconds": elapsed_seconds})
 
 
 def ensure_dashboard_running(port: int = 8888, wait_seconds: float = 5.0) -> DashboardClient:
@@ -510,7 +419,6 @@ function render(data){
   document.getElementById("headerSubtext").textContent="Testing: "+(data.desc||"Unspecified Experiment");
   document.getElementById("targetText").textContent="🎯 "+(data.target||"PARITY");
   const modes={};(data.modes||[]).forEach(m=>modes[m.mode]=m);
-  const eta_by={};((data.eta||{}).breakdown||[]).forEach(b=>eta_by[b.mode]=b);
   const rows=document.getElementById("matrixTableBody");rows.innerHTML="";
   let played=0,planned=0;let worst=null;
   MODES.forEach(mode=>{
@@ -519,9 +427,8 @@ function render(data){
     const pct=m.max_games?Math.min(100,100*m.games/m.max_games):0;
     played+=(m.games||0);planned+=(m.max_games||0);
     if(chip==="WORSE")worst=m;
-    const eb=eta_by[mode];
-    const timeVal=(m.wall_seconds&&m.wall_seconds>0)?m.wall_seconds:(m.status==="running"?m.wall_seconds:null);
-    const timeText=timeVal?formatDuration(timeVal):(eb?formatDuration(eb.eta_seconds):"--");
+    const timeVal=(m.wall_seconds&&m.wall_seconds>0)?m.wall_seconds:null;
+    const timeText=timeVal?formatDuration(timeVal):"--";
     const mean=(m.mean_d===undefined||m.mean_d===null)?null:Number(m.mean_d);
     const deltaText=mean===null?"--":(mean>=0?"+":"")+mean.toFixed(3);
     const deltaColor=mean===null?"var(--text-muted)":(mean>0.05?"var(--pipeline-green)":(mean<-0.05?"var(--pipeline-red)":"var(--pipeline-amber)"));
