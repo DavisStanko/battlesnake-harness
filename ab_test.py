@@ -414,6 +414,33 @@ class GameStats:
     drops: List[Tuple[str, str, int]] = field(default_factory=list)
 
 
+def both_locals_dead(alive_snakes: List[Dict[str, Any]], role_of: Dict[str, str]) -> bool:
+    roles = {role_of[s["id"]] for s in alive_snakes}
+    return "variant" not in roles and "baseline" not in roles
+
+
+def score_roles(role_of: Dict[str, str], death_turn: Dict[str, Optional[int]]) -> Dict[str, float]:
+    ids = list(death_turn)
+    dt_map = {i: (death_turn[i] if death_turn[i] is not None else 10 ** 9) for i in ids}
+    order = sorted(ids, key=lambda i: -dt_map[i])
+    ranks: Dict[str, int] = {}
+    rank = 1
+    k = 0
+    while k < len(order):
+        j = k
+        while j + 1 < len(order) and dt_map[order[j + 1]] == dt_map[order[k]]:
+            j += 1
+        for m in range(k, j + 1):
+            ranks[order[m]] = rank
+        rank += j - k + 1
+        k = j + 1
+    pts = dec.placement_points([ranks[i] for i in ids])
+    by_role: Dict[str, float] = {}
+    for idx, sid in enumerate(ids):
+        by_role[role_of[sid]] = pts[idx]
+    return by_role
+
+
 def simulate_game(mode: str, variant_spec: str, baseline_spec: str,
                   opp_a: Opponent, opp_b: Opponent, game_num: int, seed: int,
                   drop_sink: Optional[List] = None) -> GameStats:
@@ -536,6 +563,10 @@ def simulate_game(mode: str, variant_spec: str, baseline_spec: str,
             turn_wall = time.perf_counter() - t_turn0
             overhead_s += max(0.0, turn_wall - max(local_turn, opp_elapsed_max))
             turn += 1
+            if both_locals_dead(snakes, role_of):
+                # Both variant and baseline are out: end now, remaining online
+                # snakes are scored as if they drew.
+                break
     finally:
         if w_variant is not None:
             w_variant.close()
@@ -543,24 +574,7 @@ def simulate_game(mode: str, variant_spec: str, baseline_spec: str,
             w_baseline.close()
         opp_ex.shutdown(wait=False)
 
-    ids = list(death_turn)
-    dt_map = {i: (death_turn[i] if death_turn[i] is not None else 10 ** 9) for i in ids}
-    order = sorted(ids, key=lambda i: -dt_map[i])
-    ranks: Dict[str, int] = {}
-    rank = 1
-    k = 0
-    while k < len(order):
-        j = k
-        while j + 1 < len(order) and dt_map[order[j + 1]] == dt_map[order[k]]:
-            j += 1
-        for m in range(k, j + 1):
-            ranks[order[m]] = rank
-        rank += j - k + 1
-        k = j + 1
-    pts = dec.placement_points([ranks[i] for i in ids])
-    by_role: Dict[str, float] = {}
-    for idx, sid in enumerate(ids):
-        by_role[role_of[sid]] = pts[idx]
+    by_role = score_roles(role_of, death_turn)
     stats.turns = turn
     stats.wall_s = time.perf_counter() - t_game0
     stats.local_s = local_s

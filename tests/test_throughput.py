@@ -25,6 +25,27 @@ class _UpHandler(BaseHTTPRequestHandler):
 
 
 class TestThroughput(unittest.TestCase):
+    def test_score_roles_when_both_locals_die_same_turn_opponents_draw(self):
+        role_of = {"variant_variant": "variant", "baseline_baseline": "baseline",
+                   "opp_oa": "opp", "opp_ob": "opp"}
+        death = {"variant_variant": 10, "baseline_baseline": 10,
+                 "opp_oa": None, "opp_ob": None}
+        pts = ab_test.score_roles(role_of, death)
+        self.assertAlmostEqual(pts["variant"], 0.5)
+        self.assertAlmostEqual(pts["baseline"], 0.5)
+        self.assertEqual(pts["variant"], pts["baseline"])
+        self.assertAlmostEqual(pts["opp"], 2.5)
+
+    def test_both_locals_dead_helper(self):
+        role_of = {"variant_variant": "variant", "baseline_baseline": "baseline",
+                   "opp_oa": "opp", "opp_ob": "opp"}
+        alive_both_opps = [{"id": "opp_oa"}, {"id": "opp_ob"}]
+        self.assertTrue(ab_test.both_locals_dead(alive_both_opps, role_of))
+        self.assertFalse(ab_test.both_locals_dead(
+            alive_both_opps + [{"id": "variant_variant"}], role_of))
+        self.assertFalse(ab_test.both_locals_dead(
+            alive_both_opps + [{"id": "baseline_baseline"}], role_of))
+
     def test_concurrent_games_is_four(self):
         self.assertEqual(ab_test.MAX_CONCURRENT_GAMES, 4)
         self.assertFalse(hasattr(ab_test, "author_concurrency_cap"))
