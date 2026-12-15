@@ -10,7 +10,7 @@ Statistically rigorous A/B testing harness and in-process simulation engine for 
 
 ## Overview
 
-- **One stage, three modes.** Every game has four snakes: the variant, the baseline, and two strong external snakes. The modes are Constrictor, Royale and Standard. There is no duel and no separate pool stage.
+- **One stage, three modes.** Every game has four snakes: the variant, the baseline, and two local pool snakes. The modes are Constrictor, Royale and Standard. There is no duel and no separate pool stage.
 - **One number per game.** `d = variant points - baseline points` in the same game. The variant and the baseline always face the same opponents on the same board.
 - **Stated error rates.** For a variant that is identical to the baseline, a run gives a false IMPROVEMENT at most 2.5% of the time and a false REVERT at most 2.5% of the time. See [Goals and guarantees](#goals-and-guarantees).
 - **Sequential testing with a moving boundary.** Results are checked after every game from game 30. The evidence bar starts very high and falls smoothly to one final threshold at game 800. See [Statistics](#statistics).
@@ -26,7 +26,7 @@ Read this section before you change or review any test logic (`ab_test.py`, the 
 
 | Item | Value |
 | :--- | :--- |
-| Game | variant, baseline, 2 strong external snakes; modes constrictor, royale, standard |
+| Game | variant, baseline, 2 local pool snakes; modes constrictor, royale, standard |
 | Per-game statistic | `d = P_variant - P_baseline`, points 3/2/1/0, ties split evenly, range -3 to +3 |
 | Games | `MAX_GAMES` 800 per mode (2,400 per run at most), `MIN_GAMES` 30 |
 | Checks | after every game from game 30, one boundary shape |
@@ -61,7 +61,7 @@ Re-run `calibrate` or `grid`, then `verify`, then `selftest`, after any of these
 - the boundary shape, `C_BETTER`, `C_WORSE`, or any new threshold
 - the seal rules, the per-game ranges, or any other early-exit rule
 - how the run aggregates modes
-- the opponent set, or a large change in their strength, in the timeout rate, or in the tie rate
+- the pool snake set, or a large change in their strength or in the tie rate
 
 ### Known mistakes (do not bring them back)
 
@@ -73,8 +73,8 @@ Re-run `calibrate` or `grid`, then `verify`, then `selftest`, after any of these
 | Reading PARITY as "equal" | PARITY means no difference was found. It does not prove equality |
 | Extending a run, adding games, or changing `MAX_GAMES` after you look at the data | breaks the error control |
 | Re-running a variant until it passes | each run has its own chance of a false KEEP. After k runs the chance is up to `1 - (1 - 0.025)^k` |
-| Dropping, replaying or excluding games because of how they ended (for example a web snake timeout) | breaks the pairing and biases `d`. Timeouts are part of the game |
-| Changing the opponent set in the middle of a run | mixes two different experiments |
+| Dropping, replaying or excluding games because of how they ended | breaks the pairing and biases `d` |
+| Changing the pool snake set in the middle of a run | mixes two different experiments |
 | Treating a KEEP as certain | see [What a KEEP means](#what-a-keep-means) |
 
 ### Open assumptions
@@ -86,7 +86,6 @@ Update this table, then recalibrate, when you get better data.
 | Opponent strength | baseline finishes ahead of one strong snake 27% of the time (baseline averages about 1.04 points) | design choice | verified for 12% to 50% per snake. The selection target (25% to 45%) is inside that range. `pilot_check.py` measures it per opponent |
 | sd of `d` | 1.51 to 1.83 from the model, depending on opponent strength (1.77 at 27%) | model | **not measured. Run the pilot** |
 | 4-snake tie chance per neighbouring pair | constrictor 6.7%, royale 0%, standard 5.0% | last 20 arena games per mode, arena opponents | very small sample. The grid covers 0 to 15% |
-| Web snake timeouts and errors | part of the game | design choice | adds noise. The pilot measures it |
 | Seat or port bias | none | assumed | untested. The pilot checks it |
 | Variant and baseline interact like other pairs | yes (model) | assumed | similar snakes may collide more. The pilot checks the sd |
 | Modes are independent | yes | assumption | conservative if the modes are positively correlated |
@@ -143,7 +142,7 @@ Rules of thumb:
 
 ### Compute cost
 
-A null variant plays about 2,290 of the 2,400 games (IMPROVEMENT target; about 2,250 for PARITY). The wall-clock time depends on two numbers you must measure: the time per move of your own snakes (the variant and the baseline run locally) and the number of turns per game. The opponents are called asynchronously, so their latency is hidden as long as enough games run at the same time to keep the cores busy.
+A null variant plays about 2,290 of the 2,400 games (IMPROVEMENT target; about 2,250 for PARITY). The wall-clock time depends on two numbers you must measure: the time per move of your own snakes (the variant and the baseline run locally) and the number of turns per game. Pool snakes are local lightweight implementations whose compute is negligible next to the local minimax compute.
 
 ```
 wall-clock  ~  games x turns per game x 2 local snakes x time per move / cores
@@ -158,7 +157,7 @@ Table for a null run, 200 turns per game, 8 cores (replace with measured numbers
 | 250 ms | 7.9 h | 3.9 h |
 | 500 ms (worst case) | 15.9 h | 7.8 h |
 
-If the opponents answer more slowly than your snakes, a turn takes as long as the slowest opponent. Run more games at the same time, so the cores stay busy while the games wait. Do not run more threads than cores. A starved local snake times out and is weaker than in a real game.
+Local moves run on a shared work queue consumed by one worker process per core; up to 8 games run in flight.
 
 What halving `MAX_GAMES` costs (one mode changes, the other two do not; constants calibrated and verified for each row; model estimates):
 
@@ -187,16 +186,15 @@ For a fixed number of games, a lower error rate raises the bar and lowers power.
 
 A KEEP is not "97.5% sure it is better". The 2.5% applies to variants that do nothing. Suppose 1 in 5 of your variants really helps and the test catches 80% of them. Then 89% of the KEEPs are real at 2.5% error, and 80% are real at 5%. An independent second KEEP on the same variant lowers the false KEEP chance for a do-nothing variant to about 0.06%.
 
-## Game format and opponents
+## Game format and pool snakes
 
-- **Four snakes per game:** the variant, the baseline, and two external strong snakes.
-- **Same game for both.** The variant and the baseline play on the same board against the same opponents. This removes opponent drift and board luck from `d`.
+- **Four snakes per game:** the variant, the baseline, and two local pool snakes.
+- **Same game for both.** The variant and the baseline play on the same board against the same pool snakes. This removes pool drift and board luck from `d`.
 - **Seats.** Randomize or balance the starting slots of all four snakes. The pilot checks for seat bias.
-- **Opponent set.** Keep a fixed list per mode in `opponents.json`: at least 4 external snakes per mode, 6 is the target. The same snake may appear in more than one mode. Rotate the pairs evenly within a mode. Record names and versions. Do not change a list in the middle of a run.
-- **Randomization.** Pick the opponent pair by balanced rotation (every pair equally often, order shuffled inside each cycle) and randomize all four seats. The constants were calibrated with independent random pair draws. A simulation with six opponents spread over the selection band gave the same error rates (2.0% and 2.0% with random pairs, 2.0% and 2.2% with balanced rotation) and the same power (a gain of about +0.16 points: KEEP 86% with both). Either is valid. Do not use a repeating order that can line up with something else, such as the time of day or the variant's seat.
-- **Opponent strength.** Choose snakes that are somewhat better than the baseline, not far better. The baseline should finish ahead of each chosen snake about 25% to 45% of the time (30% to 40% on average over a mode's list), and it should average about 0.9 to 1.3 points in the four-snake game. Snakes closer to the baseline's level give more signal per game. Very strong opponents cost up to 2 times the games, because the variant and baseline rarely beat them. Snakes that the baseline beats more than half of the time add little.
-- **Timeouts and errors.** Web snakes may time out or error exactly as they do in real games. The game goes on with the engine's default behaviour. Never drop, replay or exclude a game because of this. Log the counts per snake as a diagnostic.
-- **Harness failures.** A game that the harness itself failed to run (a crash, not a snake error) is not a result. Run it again with a new seed. This is allowed only when the failure does not depend on how the variant or baseline played.
+- **Pool snakes.** The opponents are the existing local pool implementations from `pool_snakes.json` (bombastic-bob, famished-frank, amphibious-arthur, constant-carter). The harness fails loudly if the config is missing or has fewer than 2 usable pool snakes. Rotate the pairs evenly within each mode. Do not change the pool in the middle of a run.
+- **Pool compute.** Pool snake move computation must be negligible next to local minimax compute; the benchmark reports pool compute share.
+- **Randomization.** Pick the pool pair by balanced rotation (every pair equally often, order shuffled inside each cycle) and randomize all four seats. Do not use a repeating order that can line up with something else, such as the time of day or the variant's seat.
+- **Harness failures.** A game that the harness itself failed to run (a crash, not a snake error) is not a result; it is reported and not scored. A game that reaches 2,000 turns aborts as a harness error and is reported, not scored as a tie.
 - **Placement points.** 3/2/1/0 for 1st to 4th. Ties share the average of the places they cover: a two-way tie for first gives 2.5 each, a three-way tie for first gives 2.0 each, a two-way tie for second gives 1.5 each. See `placement_points` in `ab_decision.py`.
 
 ## How a run decides
@@ -356,7 +354,7 @@ The simulation is a stand-in for real snakes (Plackett-Luce finishing order, per
 
 The constants hold across a wide grid, but the grid is a model. Run a base-vs-base pilot in the real four-snake format and check it:
 
-1. Put the same snake code on the variant and baseline slots. Use the real opponents, seats, timeouts and web latency.
+1. Put the same snake code on the variant and baseline slots. Use the local pool snakes and randomized seats.
 2. Play at least 300 games in each mode. Write one JSON line per game to `ab_games.jsonl` (keys are listed at the top of `pilot_check.py`, including `opponent_points`, which the strength check needs).
 3. Run `python pilot_check.py ab_games.jsonl`.
 4. Resolve every WARN:
@@ -381,10 +379,10 @@ Moderate rungs (0.1 to 0.2 points) cannot be checked with a few runs. Their dete
 
 ## Language Support: Python vs Non-Python
 
-The harness runs your snakes directly inside parallel worker processes, avoiding HTTP round-trips, JSON serialization, and socket overhead for the variant and baseline. The two external opponents are reached over HTTP with asynchronous requests.
+The harness runs the variant and baseline inside parallel local worker processes, avoiding HTTP round-trips, JSON serialization, and socket overhead for the local snakes. Pool snakes are local snake-zoo containers reached over local HTTP asynchronously.
 
-- **Python Strategies (First-Class)**: Direct in-process import exposing `choose_move(game_state, wrap, constrictor) -> str` (or standard `move(game_state)`).
-- **Non-Python Strategies (Go, TypeScript, Rust, etc.)**: Supported via the `zoo_adapter.py` HTTP shim. Network overhead lowers throughput compared to in-process engines.
+- **Python Strategies (First-Class)**: Direct in-process import exposing `choose_move(game_state, wrap, constrictor) -> str` (or standard `move(game_state)`), computed on a shared work queue with one worker process per core.
+- **Non-Python Strategies (Go, TypeScript, Rust, etc.)**: The local pool snakes are non-Python containers reached over local HTTP; their move computation is negligible next to local minimax compute.
 
 ## Quick Start
 
@@ -392,34 +390,28 @@ The harness runs your snakes directly inside parallel worker processes, avoiding
 
 ```bash
 # All three modes (Constrictor 4P, Royale 4P, Standard 4P)
-python ab_test.py --desc "Full regression suite" --target PARITY --modes all --opponents opponents.json --skip-smoke
+python ab_test.py --desc "Full regression suite" --target PARITY --modes all --pool pool_snakes.json
 
 # Improvement candidate, one mode
-python ab_test.py --desc "Starter variant improvement test" --target IMPROVEMENT --modes standard --opponents opponents.json --skip-smoke
+python ab_test.py --desc "Starter variant improvement test" --target IMPROVEMENT --modes standard --pool pool_snakes.json
 ```
-
-`--skip-smoke` skips the pre-flight binary smoke test.
 
 Running a subset of modes (`--modes`) uses fewer tests, so the error rate is lower than the limit. The constants stay valid.
 
-## Opponent snakes
+## Local pool snakes
 
-The two strong opponents in each game come from `opponents.json`. The file has one list per mode, with at least 4 snakes in each list (6 is the target):
+The two opponents in each game are the existing local pool implementations from `pool_snakes.json` (local snake-zoo containers):
 
 ```json
-{
-  "constrictor": [
-    { "slug": "snake-a", "url": "https://example.com/snake-a", "author": "name", "repo": "https://github.com/..." },
-    { "slug": "snake-b", "url": "http://localhost:8002/snake-b" }
-  ],
-  "royale":   [ ],
-  "standard": [ ]
-}
+[
+  { "slug": "bombastic-bob", "url": "http://localhost:33405/bombastic-bob" },
+  { "slug": "famished-frank", "url": "http://localhost:42177/famished-frank" },
+  { "slug": "amphibious-arthur", "url": "http://localhost:36669/amphibious-arthur" },
+  { "slug": "constant-carter", "url": "http://localhost:41683/constant-carter" }
+]
 ```
 
-Each entry needs `slug` and `url`. The other keys are for records. Build the lists with `OPPONENT_SCRAPE_PROMPT.md` (finds candidates on public pages) and `OPPONENT_VALIDATE_PROMPT.md` (tests them, flags timeouts, checks strength, writes the lists).
-
-Remote snakes need no local compute. Respect their rate limits and set a concurrency limit per snake. If a public snake changes version, record it. Local copies (for example via Battlesnake's official [snake-zoo](https://github.com/BattlesnakeOfficial/snake-zoo)) give stable versions.
+The harness uses the lightweight pool snakes whose move computation is negligible next to local minimax compute. Pool move requests are fired async at turn open in parallel with the shared local-move work queue. The benchmark reports pool compute share.
 
 ## Web Dashboard & Blended Multi-Mode ETA
 

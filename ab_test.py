@@ -12,8 +12,7 @@ Decision: sequential moving-boundary test implemented in claude/ab_decision.py.
 
 Execution model:
   * Pool snakes are the existing local pool implementations (local snake-zoo
-    containers configured in pool_snakes.json). There is no remote opponent
-    support, no health alarm, no per-endpoint rate cap and no opponent deadline.
+    containers configured in pool_snakes.json).
   * Local moves (variant and baseline) go onto a shared work queue consumed by
     one worker process per core; each move is computed with its full budget.
   * Up to 8 games run in flight: at turn open a game fires both pool requests
@@ -62,9 +61,7 @@ LOCAL_WAIT_S = 5.0
 MOVE_TIMEOUT_MS = 500
 MAX_CONCURRENT_GAMES = 8
 
-UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
-      "Chrome/120.0 Safari/537.36")
-HEADERS = {"Content-Type": "application/json", "User-Agent": UA, "Accept": "application/json"}
+HEADERS = {"Content-Type": "application/json"}
 
 DEFAULT_POOL_PATH = str(HARNESS_DIR / "pool_snakes.json")
 # Lightweight local pool implementations (negligible move computation, <2 ms).
