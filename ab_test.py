@@ -491,7 +491,7 @@ def run_mode(mode: str, pool_snakes: List[PoolSnake], variant_spec: Any, baselin
              rng: Optional[random.Random] = None,
              local_pool: Optional[LocalMovePool] = None) -> Dict[str, Any]:
     rng = rng or random.Random()
-    monitor = dec.ModeMonitor(target, saw_improvement=saw_improvement)
+    monitor = dec.ModeMonitor(target, saw_improvement=saw_improvement, max_games=max_games)
     inflight: Dict[Any, int] = {}
     results_buffer: Dict[int, Optional[GameStats]] = {}
     cycle_pairs: List[Tuple[PoolSnake, PoolSnake]] = []

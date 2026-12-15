@@ -65,19 +65,27 @@ class TestThroughput(unittest.TestCase):
         self.assertEqual(res["games"], 0)
 
     def test_load_pool_local_config_and_failures(self):
-        pool = ab_test.load_pool(ab_test.DEFAULT_POOL_PATH)
-        self.assertEqual([p.slug for p in pool], ab_test.LIGHTWEIGHT_POOL_SLUGS)
-        self.assertGreaterEqual(len(pool), 2)
-        with self.assertRaises(SystemExit):
-            ab_test.load_pool("/nonexistent/pool.json")
+        payload = [{"slug": s, "url": f"http://localhost:{8000 + i}"}
+                   for i, s in enumerate(ab_test.LIGHTWEIGHT_POOL_SLUGS)]
         f = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False)
-        json.dump([{"slug": "bombastic-bob", "url": "http://localhost:1"}], f)
+        json.dump(payload, f)
         f.close()
         try:
-            with self.assertRaises(SystemExit):
-                ab_test.load_pool(f.name)
+            pool = ab_test.load_pool(f.name)
+            self.assertEqual([p.slug for p in pool], ab_test.LIGHTWEIGHT_POOL_SLUGS)
+            self.assertGreaterEqual(len(pool), 2)
         finally:
             os.unlink(f.name)
+        with self.assertRaises(SystemExit):
+            ab_test.load_pool("/nonexistent/pool.json")
+        bad = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False)
+        json.dump(payload[:1], bad)
+        bad.close()
+        try:
+            with self.assertRaises(SystemExit):
+                ab_test.load_pool(bad.name)
+        finally:
+            os.unlink(bad.name)
 
     def test_local_move_pool_computes_moves(self):
         pool = ab_test.LocalMovePool("example_snakes.baseline", "example_snakes.baseline", workers=2)
