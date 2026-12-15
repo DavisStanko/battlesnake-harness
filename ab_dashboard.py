@@ -437,25 +437,6 @@ _HTML_TEMPLATE = """<!doctype html>
   .stage-rail-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.85rem; }
   .pipeline-title { font-size: 1.05rem; font-weight: 800; letter-spacing: -0.01em; display: flex; align-items: center; gap: 0.5rem; }
   .pipeline-subtitle { font-size: 0.8rem; font-weight: 600; color: var(--text-muted); font-family: var(--pipeline-font-mono); }
-  .stage-rail { display: grid; grid-template-columns: 1fr; gap: 0.5rem; background: rgba(0,0,0,0.45);
-    border: 1px solid rgba(255,255,255,0.08); border-radius: 0.75rem; padding: 0.4rem; }
-  .stage-segment { display: flex; flex-direction: row; align-items: center; gap: 0.5rem; padding: 0.5rem 0.75rem;
-    border-radius: 0.55rem; border: 1px solid transparent; background: rgba(255,255,255,0.02); min-width: 0; }
-  .stage-segment.active-running { background: rgba(59,130,246,0.14); border-color: var(--pipeline-blue); box-shadow: 0 0 14px rgba(59,130,246,0.25); }
-  .stage-seg-index { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 50%;
-    background: rgba(255,255,255,0.08); font-size: 0.7rem; font-weight: 700; color: var(--text-muted); font-family: var(--pipeline-font-mono); flex-shrink: 0; }
-  .stage-seg-info { display: flex; flex-direction: column; gap: 0.15rem; flex: 1; min-width: 0; }
-  .stage-seg-name { font-size: 0.84rem; font-weight: 700; color: var(--pipeline-text-main); }
-  .stage-seg-duration { font-family: var(--pipeline-font-mono); font-size: 0.72rem; color: var(--text-muted); font-weight: 600; }
-  .stage-seg-status { font-size: var(--pipeline-font-chip); font-weight: 800; padding: 0.18rem 0.48rem; border-radius: var(--pipeline-radius-pill);
-    text-transform: uppercase; font-family: var(--pipeline-font-mono); letter-spacing: 0.03em; flex-shrink: 0; }
-  .stage-detail-panel { margin-top: 1rem; }
-  .stage-panel { display: flex; flex-direction: column; background: var(--pipeline-panel-bg); border: 1px solid var(--pipeline-border);
-    border-radius: var(--pipeline-radius-lg); padding: 0.75rem 1rem; overflow: hidden; }
-  .panel-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.75rem; gap: 1rem; }
-  .panel-header-title { font-family: var(--pipeline-font-mono); font-size: 0.88rem; font-weight: 700; color: var(--text-main);
-    letter-spacing: 0.06em; text-transform: uppercase; display: flex; align-items: center; gap: 0.5rem; }
-  .stage-panel-body { max-height: 260px; overflow-y: auto; }
   .data-table { width: 100%; border-collapse: collapse; font-family: var(--pipeline-font-mono); font-variant-numeric: tabular-nums; }
   .data-table th { background: var(--pipeline-th-bg); color: var(--text-muted); font-size: var(--pipeline-font-sm); font-weight: 700;
     text-transform: uppercase; letter-spacing: 0.05em; padding: 0.6rem 0.75rem; border-bottom: 1px solid var(--card-border);
@@ -507,26 +488,14 @@ _HTML_TEMPLATE = """<!doctype html>
     <span class="pipeline-title">⚡ Validation Pipeline</span>
     <span class="pipeline-subtitle" id="pipelineSubtitle">Self-Play Matrix</span>
   </div>
-  <div class="stage-rail" id="stageRail">
-    <div class="stage-segment" id="railSegment-self">
-      <span class="stage-seg-index">1</span>
-      <div class="stage-seg-info"><span class="stage-seg-name">Self-Play Matrix</span><span class="stage-seg-duration" id="railDuration-self">--</span></div>
-      <span class="stage-seg-status status-chip status-chip-queued" id="railStatus-self">QUEUED</span>
-    </div>
-  </div>
-  <div class="stage-detail-panel" id="stageDetailPanel">
-    <div class="stage-panel" id="matrixCard">
-      <div class="panel-header"><div class="panel-header-title"><span>🏁</span><span>Self-Play Multi-Mode Matrix</span></div></div>
-      <div class="stage-panel-body" id="matrixTableWrap">
-        <table class="data-table live-matrix-table" id="matrixTable">
-          <thead><tr>
-            <th class="th-left">Mode</th><th>Games</th><th>Var Pts</th><th>Base Pts</th>
-            <th>Δ (Delta)</th><th>SD(d)</th><th>Z-Score</th><th>Time</th><th>Status</th>
-          </tr></thead>
-          <tbody id="matrixTableBody"></tbody>
-        </table>
-      </div>
-    </div>
+  <div id="matrixTableWrap">
+    <table class="data-table live-matrix-table" id="matrixTable">
+      <thead><tr>
+        <th class="th-left">Mode</th><th>Games</th><th>Var Pts</th><th>Base Pts</th>
+        <th>Δ (Delta)</th><th>SD(d)</th><th>Z-Score</th><th>Time</th><th>Status</th>
+      </tr></thead>
+      <tbody id="matrixTableBody"></tbody>
+    </table>
   </div>
 </div>
 <div id="err"></div>
@@ -584,13 +553,6 @@ function render(data){
   const active=(data.modes||[]).find(m=>m.status==="running");
   if(active&&active.games>0&&active.wall_seconds>0){document.getElementById("headerStatRate").textContent=(active.games/active.wall_seconds*60).toFixed(1)+" games/min";}
   else{document.getElementById("headerStatRate").textContent="--";}
-  document.getElementById("railDuration-self").textContent=formatDuration(data.elapsed_seconds);
-  const railChip=(status==="BETTER"||status==="WORSE"||status==="EQUAL")?status:"QUEUED";
-  const railStatus=document.getElementById("railStatus-self");
-  railStatus.className="stage-seg-status status-chip status-chip-"+railChip.toLowerCase();
-  railStatus.textContent=railChip;
-  const seg=document.getElementById("railSegment-self");seg.className="stage-segment"+(status==="RUNNING"?" active-running":"");
-  document.getElementById("pipelineSubtitle").textContent=data.desc||"Self-Play Matrix";
   const ab=document.getElementById("abortedBanner");
   if(worst||data.verdict==="REVERT"){
     ab.style.display="block";
