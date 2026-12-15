@@ -354,70 +354,239 @@ def ensure_dashboard_running(port: int = 8888, wait_seconds: float = 5.0) -> Das
 # --------------------------------------------------------------------------- HTML/JS
 _HTML_TEMPLATE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Battlesnake A/B Harness</title>
+<title>Battlesnake A/B Test Monitor</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet">
 <style>
-:root{--bg:#0f172a;--card:#111827;--line:#1f2937;--text:#e5e7eb;--muted:#9ca3af;--grey:#6b7280;--red:#ef4444;--green:#22c55e;--amber:#f59e0b;--blue:#38bdf8}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.4 system-ui,Segoe UI,Roboto,sans-serif}
-.wrap{max-width:960px;margin:0 auto;padding:24px}
-header{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:18px}
-h1{font-size:20px;margin:0} .desc{color:var(--muted);margin-top:4px}
-.badge,.chip,.target{display:inline-block;padding:3px 10px;border-radius:999px;font-weight:700;font-size:12px;letter-spacing:.03em}
-.target{background:#1e293b;color:var(--blue)} .chip.queued,.badge.idle{background:#374151;color:#d1d5db}
-.chip.better,.badge.better{background:rgba(34,197,94,.18);color:var(--green)}
-.chip.worse,.badge.worse{background:rgba(239,68,68,.18);color:var(--red)}
-.chip.equal,.badge.equal{background:rgba(245,158,11,.18);color:var(--amber)}
-.badge.running{background:rgba(56,189,248,.18);color:var(--blue)}
-.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px;margin-bottom:18px}
-.card h2{margin:0 0 12px;font-size:15px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
-table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:10px 8px;border-bottom:1px solid var(--line)}
-th{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
-.bar{height:6px;background:#1f2937;border-radius:4px;overflow:hidden;min-width:100px}.bar>i{display:block;height:100%;background:var(--blue)}
-.meta{font-variant-numeric:tabular-nums;color:var(--muted)} .stat{font-variant-numeric:tabular-nums}
-.footer{color:var(--muted);font-size:12px;display:flex;gap:18px;flex-wrap:wrap}
-#err{color:var(--red);font-size:12px}
-</style></head><body><div class="wrap">
-<header><div><h1 id="title">Battlesnake A/B Harness</h1><div class="desc" id="desc">Idle</div></div>
-<span class="badge idle" id="status">IDLE</span><span class="target" id="target">TARGET: PARITY</span></header>
-<div class="card"><h2>Self-Play Matrix</h2>
-<table><thead><tr><th>Mode</th><th>Status</th><th>Games</th><th>Progress</th><th>Mean d</th><th>z</th><th>Result</th><th>ETA</th></tr></thead>
-<tbody id="rows"></tbody></table></div>
-<div class="footer"><span id="elapsed">Elapsed --</span><span id="eta">Total ETA --</span><span id="speed"></span></div>
-<div id="err"></div></div>
+  :root {
+    --bg-dark: #090d16;
+    --card-bg: rgba(18, 24, 38, 0.75);
+    --card-border: rgba(255, 255, 255, 0.08);
+    --text-main: #f3f4f6;
+    --text-muted: #9ca3af;
+    --baseline-color: #3b82f6;
+    --variant-color: #10b981;
+    --draw-color: #9ca3af;
+    --danger-color: #ef4444;
+    --pipeline-green: #10b981;
+    --pipeline-red: #ef4444;
+    --pipeline-amber: #f59e0b;
+    --pipeline-blue: #3b82f6;
+    --pipeline-grey: #9ca3af;
+    --pipeline-border-row: rgba(255, 255, 255, 0.04);
+    --pipeline-row-hover: rgba(255, 255, 255, 0.035);
+    --pipeline-row-active: rgba(59, 130, 246, 0.08);
+    --pipeline-th-bg: rgba(15, 20, 32, 0.95);
+    --pipeline-font-mono: 'JetBrains Mono', monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: 'Outfit', sans-serif;
+    background-color: var(--bg-dark);
+    background-image:
+      radial-gradient(at 15% 15%, rgba(59, 130, 246, 0.12) 0px, transparent 45%),
+      radial-gradient(at 85% 85%, rgba(16, 185, 129, 0.12) 0px, transparent 45%);
+    background-attachment: fixed;
+    color: var(--text-main);
+    min-height: 100vh;
+    padding: 2rem;
+  }
+  .container { max-width: 1150px; margin: 0 auto; }
+  header {
+    display: flex; justify-content: space-between; align-items: center;
+    margin-bottom: 2rem; padding-bottom: 1rem;
+    border-bottom: 1px solid var(--card-border);
+    gap: 1.25rem; flex-wrap: nowrap;
+  }
+  .logo-group { display: flex; align-items: center; gap: 0.75rem; min-width: 0; flex: 1; }
+  .logo-icon { font-size: 2.2rem; filter: drop-shadow(0 0 12px rgba(16, 185, 129, 0.5)); flex-shrink: 0; }
+  .logo-text { min-width: 0; flex: 1; overflow: hidden; }
+  h1 {
+    font-size: 1.65rem; font-weight: 800; letter-spacing: -0.02em;
+    background: linear-gradient(135deg, #ffffff 0%, #cbd5e1 100%);
+    -webkit-background-clip: text; -webkit-text-fill-color: transparent; white-space: nowrap;
+  }
+  #headerSubtext {
+    font-size: 0.85rem; color: var(--text-muted);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%;
+  }
+  .header-badges {
+    display: flex; align-items: center; justify-content: flex-end; gap: 0.5rem;
+    flex-wrap: nowrap; flex-shrink: 0; text-align: right;
+  }
+  .badge {
+    display: inline-flex; align-items: center; gap: 0.45rem;
+    padding: 0.4rem 0.8rem; border-radius: 9999px;
+    font-size: 0.82rem; font-weight: 600;
+    background: var(--card-bg); border: 1px solid var(--card-border);
+    backdrop-filter: blur(12px); white-space: nowrap; flex-shrink: 0;
+  }
+  .status-dot {
+    width: 9px; height: 9px; border-radius: 50%;
+    background-color: var(--variant-color); box-shadow: 0 0 10px var(--variant-color);
+    animation: pulse 1.5s infinite; transition: all 0.2s ease;
+  }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.4; } }
+  .badge-status-idle { border-color: rgba(148,163,184,0.25); color: var(--text-muted); }
+  .badge-status-idle .status-dot { background: var(--draw-color); box-shadow: none; animation: none; }
+  .badge-status-running { border-color: rgba(56,189,248,0.4); background: rgba(56,189,248,0.1); color: #38bdf8; }
+  .badge-status-running .status-dot { background: #38bdf8; box-shadow: 0 0 10px #38bdf8; }
+  .badge-status-better { border-color: rgba(16,185,129,0.5); background: rgba(16,185,129,0.15); color: var(--variant-color); font-weight: 700; }
+  .badge-status-better .status-dot { background: var(--variant-color); box-shadow: 0 0 10px var(--variant-color); animation: none; }
+  .badge-status-equal { border-color: rgba(245,158,11,0.5); background: rgba(245,158,11,0.15); color: #f59e0b; font-weight: 700; }
+  .badge-status-equal .status-dot { background: #f59e0b; box-shadow: 0 0 10px #f59e0b; animation: none; }
+  .badge-status-worse { border-color: rgba(239,68,68,0.5); background: rgba(239,68,68,0.15); color: var(--danger-color); font-weight: 700; }
+  .badge-status-worse .status-dot { background: var(--danger-color); box-shadow: 0 0 10px var(--danger-color); animation: none; }
+  .badge-target {
+    font-weight: 700; letter-spacing: 0.03em; font-size: 0.80rem;
+    border-color: rgba(245,158,11,0.4); background: rgba(245,158,11,0.15); color: #f59e0b;
+  }
+  .header-progress-wrap {
+    width: 100%; height: 3px; background: rgba(255,255,255,0.08);
+    border-radius: 2px; overflow: hidden; margin-top: 0.35rem; margin-bottom: 0.65rem;
+  }
+  .header-progress-bar {
+    height: 100%; width: 0%;
+    background: linear-gradient(90deg, #3b82f6, var(--variant-color));
+    transition: width 0.3s ease;
+  }
+  .header-stat-line {
+    display: flex; flex-wrap: nowrap; align-items: center; gap: 1.75rem;
+    font-family: var(--pipeline-font-mono); font-size: 0.82rem;
+    color: var(--text-muted); margin-bottom: 1.25rem;
+  }
+  .header-stat-item { display: inline-flex; align-items: center; gap: 0.45rem; }
+  .header-stat-label { font-weight: 700; color: var(--text-muted); letter-spacing: 0.05em; font-size: 0.75rem; }
+  .header-stat-val { color: var(--text-main); font-weight: 600; font-size: 0.85rem; }
+  .stage-rail-card {
+    background: var(--card-bg); border: 1px solid var(--card-border);
+    border-radius: 1rem; padding: 1.25rem 1.5rem; margin-bottom: 1.5rem;
+    backdrop-filter: blur(14px); box-shadow: 0 10px 30px rgba(0,0,0,0.35);
+  }
+  .panel-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.9rem; gap: 1rem; }
+  .panel-header-title {
+    font-family: var(--pipeline-font-mono); font-size: 0.88rem; font-weight: 700;
+    color: var(--text-main); letter-spacing: 0.06em; text-transform: uppercase;
+    display: flex; align-items: center; gap: 0.5rem;
+  }
+  .panel-meta { font-family: var(--pipeline-font-mono); font-size: 0.78rem; color: var(--text-muted); }
+  .data-table {
+    width: 100%; border-collapse: collapse;
+    font-family: var(--pipeline-font-mono); font-variant-numeric: tabular-nums;
+  }
+  .data-table th {
+    background: var(--pipeline-th-bg); color: var(--text-muted);
+    font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em;
+    padding: 0.6rem 0.75rem; border-bottom: 1px solid var(--card-border);
+    position: sticky; top: 0; z-index: 2; text-align: center;
+  }
+  .data-table td {
+    padding: 0.6rem 0.75rem; border-bottom: 1px solid var(--pipeline-border-row);
+    font-size: 0.86rem; vertical-align: middle; text-align: center;
+  }
+  .data-table .th-left, .data-table .td-left { text-align: left; }
+  .data-table tr:last-child td { border-bottom: none; }
+  .data-table tr:hover td { background: var(--pipeline-row-hover); }
+  .data-table tr.active-running td { background: var(--pipeline-row-active); }
+  .status-chip {
+    display: inline-flex; align-items: center; justify-content: center;
+    min-width: 72px; padding: 0.22rem 0.6rem; border-radius: 9999px;
+    font-size: 0.68rem; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase;
+    border: 1px solid transparent;
+  }
+  .status-chip-queued { background: rgba(156,163,175,0.15); color: var(--text-muted); border-color: rgba(156,163,175,0.25); }
+  .status-chip-better { background: rgba(16,185,129,0.15); color: var(--pipeline-green); border-color: rgba(16,185,129,0.35); }
+  .status-chip-worse { background: rgba(239,68,68,0.15); color: var(--pipeline-red); border-color: rgba(239,68,68,0.35); }
+  .status-chip-equal { background: rgba(245,158,11,0.15); color: var(--pipeline-amber); border-color: rgba(245,158,11,0.35); }
+  .progress-track {
+    height: 7px; min-width: 130px; background: rgba(255,255,255,0.08);
+    border-radius: 9999px; overflow: hidden; margin: 0 auto;
+  }
+  .progress-fill { height: 100%; background: linear-gradient(90deg, #3b82f6, var(--variant-color)); border-radius: 9999px; }
+  .mode-name { font-family: 'Outfit', sans-serif; font-weight: 600; font-size: 0.92rem; }
+  .muted { color: var(--text-muted); }
+  #err { color: var(--danger-color); font-size: 0.78rem; font-family: var(--pipeline-font-mono); margin-top: 0.75rem; }
+</style></head><body><div class="container">
+<header>
+  <div class="logo-group"><span class="logo-icon">🐍</span>
+    <div class="logo-text"><h1>Battlesnake A/B Test Monitor</h1>
+      <div id="headerSubtext">Testing: Idle</div></div>
+  </div>
+  <div class="header-badges">
+    <div class="badge badge-target" id="targetBadge"><span id="targetText">🎯 PARITY</span></div>
+    <div class="badge badge-status-idle" id="statusBadge"><span class="status-dot"></span><span id="statusText">IDLE</span></div>
+  </div>
+</header>
+<div class="header-progress-wrap"><div class="header-progress-bar" id="headerProgressBar"></div></div>
+<div class="header-stat-line">
+  <div class="header-stat-item"><span class="header-stat-label">ELAPSED</span><span class="header-stat-val" id="elapsedVal">--</span></div>
+  <div class="header-stat-item"><span class="header-stat-label">TOTAL ETA</span><span class="header-stat-val" id="etaVal">--</span></div>
+  <div class="header-stat-item"><span class="header-stat-label">PACE</span><span class="header-stat-val" id="paceVal">--</span></div>
+  <div class="header-stat-item"><span class="header-stat-label">GAMES</span><span class="header-stat-val" id="gamesVal">0</span></div>
+</div>
+<div class="stage-rail-card">
+  <div class="panel-header">
+    <div class="panel-header-title"><span>🎯</span> Self-Play Matrix</div>
+    <div class="panel-meta" id="matrixMeta">3 modes</div>
+  </div>
+  <table class="data-table">
+    <thead><tr>
+      <th class="th-left">Mode</th><th>Status</th><th>Games</th><th>Progress</th>
+      <th>Mean d</th><th>SD(d)</th><th>z</th><th class="th-left">Result</th><th>ETA</th>
+    </tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+</div>
+<div id="err"></div>
+</div>
 <script>
 const MODES=["constrictor","royale","standard"];
 const LABELS={constrictor:"Constrictor 4P",royale:"Royale 4P",standard:"Standard 4P"};
-function fmt(sec){if(sec===null||sec===undefined)return "--";sec=Math.max(0,Number(sec)); if(sec<60)return Math.round(sec)+"s"; const m=Math.floor(sec/60),s=Math.round(sec%60); if(m<60)return m+"m "+String(s).padStart(2,"0")+"s"; const h=Math.floor(m/60); return h+"h "+String(m%60).padStart(2,"0")+"m";}
+function fmt(sec){if(sec===null||sec===undefined)return "--";sec=Math.max(0,Number(sec));if(sec<60)return Math.round(sec)+"s";const m=Math.floor(sec/60),s=Math.round(sec%60);if(m<60)return m+"m "+String(s).padStart(2,"0")+"s";const h=Math.floor(m/60);return h+"h "+String(m%60).padStart(2,"0")+"m";}
 function esc(s){return String(s??"").replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
 function render(data){
-  const status=data.header_status||"IDLE";
-  const badge=document.getElementById("status"); badge.textContent=status; badge.className="badge "+status.toLowerCase();
-  document.getElementById("desc").textContent=data.desc||"Idle";
-  document.getElementById("target").textContent="TARGET: "+(data.target||"PARITY");
-  const modes={}; (data.modes||[]).forEach(m=>modes[m.mode]=m);
-  const eta_by={}; ((data.eta||{}).breakdown||[]).forEach(b=>eta_by[b.mode]=b);
-  const rows=document.getElementById("rows"); rows.innerHTML="";
+  const status=(data.header_status||"IDLE");
+  const badge=document.getElementById("statusBadge");
+  badge.className="badge badge-status-"+status.toLowerCase();
+  document.getElementById("statusText").textContent=status;
+  document.getElementById("headerSubtext").textContent="Testing: "+(data.desc||"Idle");
+  document.getElementById("targetText").textContent="🎯 "+(data.target||"PARITY");
+  const modes={};(data.modes||[]).forEach(m=>modes[m.mode]=m);
+  const eta_by={};((data.eta||{}).breakdown||[]).forEach(b=>eta_by[b.mode]=b);
+  const rows=document.getElementById("rows");rows.innerHTML="";
+  let played=0,planned=0;
   MODES.forEach(mode=>{
     const m=modes[mode]||{games:0,max_games:800,chip:"QUEUED"};
-    const chip=(m.chip||"QUEUED"); const pct=m.max_games?Math.min(100,100*m.games/m.max_games):0;
-    const eb=eta_by[mode]; const eta=eb?fmt(eb.eta_seconds):"--";
+    const chip=(m.chip||"QUEUED");const cls="status-chip status-chip-"+chip.toLowerCase();
+    const pct=m.max_games?Math.min(100,100*m.games/m.max_games):0;
+    played+=(m.games||0);planned+=(m.max_games||0);
+    const eb=eta_by[mode];const eta=eb?fmt(eb.eta_seconds):"--";
     const tr=document.createElement("tr");
-    tr.innerHTML=`<td>${esc(LABELS[mode])}</td><td><span class="chip ${chip.toLowerCase()}">${chip}</span></td>
-      <td class="stat">${m.games||0}/${m.max_games||800}</td><td><div class="bar"><i style="width:${pct}%"></i></div></td>
-      <td class="stat">${m.mean_d===undefined||m.mean_d===null?"--":Number(m.mean_d).toFixed(3)}</td>
-      <td class="stat">${m.z===undefined||m.z===null?"--":Number(m.z).toFixed(2)}</td>
-      <td>${esc(m.reason||m.result||"")}</td><td class="stat">${eta}</td>`;
+    if(m.status==="running")tr.className="active-running";
+    const mean=(m.mean_d===undefined||m.mean_d===null)?"--":Number(m.mean_d).toFixed(3);
+    const sd=(m.sd_d===undefined||m.sd_d===null)?"--":Number(m.sd_d).toFixed(3);
+    const z=(m.z===undefined||m.z===null)?"--":Number(m.z).toFixed(2);
+    tr.innerHTML=`<td class="td-left"><span class="mode-name">${esc(LABELS[mode])}</span></td>
+      <td><span class="${cls}">${chip}</span></td>
+      <td>${m.games||0}/${m.max_games||800}</td>
+      <td><div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div></td>
+      <td>${mean}</td><td>${sd}</td><td>${z}</td>
+      <td class="td-left muted">${esc(m.reason||m.result||"")}</td><td>${eta}</td>`;
     rows.appendChild(tr);
   });
-  document.getElementById("elapsed").textContent="Elapsed "+fmt(data.elapsed_seconds);
-  document.getElementById("eta").textContent="Total ETA "+((data.eta&&data.eta.total_eta_seconds!=null)?fmt(data.eta.total_eta_seconds):"--");
+  document.getElementById("headerProgressBar").style.width=(planned?Math.min(100,100*played/planned):0)+"%";
+  document.getElementById("elapsedVal").textContent=fmt(data.elapsed_seconds);
+  document.getElementById("etaVal").textContent=((data.eta&&data.eta.total_eta_seconds!=null)?fmt(data.eta.total_eta_seconds):"--");
+  document.getElementById("gamesVal").textContent=played+"/"+planned;
   const active=(data.modes||[]).find(m=>m.status==="running");
-  document.getElementById("speed").textContent=active&&active.games>0&&active.wall_seconds?"Pace "+fmt(active.wall_seconds/active.games)+"/game":"";
+  document.getElementById("paceVal").textContent=(active&&active.games>0&&active.wall_seconds)?fmt(active.wall_seconds/active.games)+"/game":"--";
+  document.getElementById("matrixMeta").textContent=(data.desc?data.desc:"3 modes");
 }
-async function poll(){try{const r=await fetch('/api/data',{cache:'no-store'}); if(!r.ok) throw new Error(r.status); render(await r.json()); document.getElementById('err').textContent='';}
+async function poll(){try{const r=await fetch('/api/data',{cache:'no-store'});if(!r.ok)throw new Error(r.status);render(await r.json());document.getElementById('err').textContent='';}
 catch(e){document.getElementById('err').textContent='Dashboard disconnected ('+e+')';}}
-render(__INITIAL_DATA__); poll(); setInterval(poll,1000);
+render(__INITIAL_DATA__);poll();setInterval(poll,1000);
 </script></body></html>"""
-
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Battlesnake A/B Harness Dashboard")
