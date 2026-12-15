@@ -12,6 +12,24 @@ def _pool(n=4):
 
 
 class TestScheduler(unittest.TestCase):
+    def test_progress_callback_fires_per_evaluated_game(self):
+        pool = _pool(2)
+        calls = []
+
+        def fake(mode, v, bl, a, b, gnum, seed, local_pool=None):
+            gs = GameStats()
+            gs.turns = 1
+            gs.d = 0.0
+            return gs
+
+        with mock.patch.object(ab_test, "simulate_game", side_effect=fake):
+            res = ab_test.run_mode(
+                "standard", pool, None, None, "PARITY", False, max_games=5,
+                progress_cb=lambda mode, mon, el: calls.append((mode, mon.n)))
+        self.assertEqual([n for _, n in calls], [1, 2, 3, 4, 5])
+        self.assertTrue(all(m == "standard" for m, _ in calls))
+        self.assertEqual(res["games"], 5)
+
     def test_eight_concurrent_games(self):
         pool = _pool(4)
         active = [0]

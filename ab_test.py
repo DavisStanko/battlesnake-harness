@@ -50,6 +50,7 @@ for _p in (str(HARNESS_DIR), str(PROJECT_ROOT)):
 
 import ab_decision as dec  # noqa: E402
 from simulator import simulate_turn  # noqa: E402
+from ab_dashboard import DashboardClient, ensure_dashboard_running  # noqa: E402
 
 MODES: List[str] = list(dec.MODES)
 MAX_GAMES: int = dec.MAX_GAMES
@@ -486,12 +487,88 @@ def _pairs(items: List[Any]) -> List[Tuple[Any, Any]]:
     return [(items[i], items[j]) for i in range(len(items)) for j in range(i + 1, len(items))]
 
 
+class DashboardReporter:
+    def __init__(self, desc: str, target: str, modes: List[str], max_games: int,
+                 dashboard: Optional[DashboardClient]):
+        self.dashboard = dashboard
+        self.desc = desc
+        self.target = target.upper()
+        self.max_games = max_games
+        self.start_time = time.time()
+        self.order = list(modes)
+        self.modes = {
+            m: {"mode": m, "games": 0, "max_games": max_games, "status": "queued",
+                "result": None, "reason": None, "wall_seconds": 0.0, "turns": 0,
+                "sum_d": 0.0, "mean_d": 0.0, "sd_d": 0.0, "z": None}
+            for m in modes
+        }
+        self.verdict = None
+        self.running = True
+        self._post()
+
+    def _snapshot(self) -> Dict[str, Any]:
+        return {
+            "desc": self.desc,
+            "target": self.target,
+            "verdict": self.verdict,
+            "running": self.running,
+            "active_pid": os.getpid(),
+            "started_at": self.start_time,
+            "elapsed_seconds": round(time.time() - self.start_time, 1),
+            "max_games": self.max_games,
+            "modes": [dict(self.modes[m]) for m in self.order],
+        }
+
+    def _post(self) -> None:
+        if self.dashboard is not None:
+            try:
+                self.dashboard.update(self._snapshot())
+            except Exception:
+                pass
+
+    def start_mode(self, mode: str) -> None:
+        self.modes[mode]["status"] = "running"
+        self._post()
+
+    def update_game(self, mode: str, monitor: Any, elapsed: float) -> None:
+        m = self.modes[mode]
+        n = monitor.n
+        if n > 0:
+            z, ssdev = dec.sample_z(n, monitor.s, monitor.ss)
+            mean = monitor.s / n
+            sd = (ssdev / (n - 1)) ** 0.5 if n > 1 else 0.0
+            m.update(games=n, sum_d=round(monitor.s, 4), mean_d=round(mean, 4),
+                     sd_d=round(sd, 4), z=round(z, 2), wall_seconds=round(elapsed, 2))
+        self._post()
+
+    def finish_mode(self, mode: str, res: Dict[str, Any], mode_wall: float) -> None:
+        m = self.modes[mode]
+        m.update(status="done", result=res["result"], reason=res["reason"],
+                 games=res["games"], wall_seconds=round(mode_wall, 2), turns=res["turns"],
+                 sum_d=round(res["sum_d"], 4))
+        if m["games"] > 0:
+            m["mean_d"] = round(res["sum_d"] / m["games"], 4)
+        self._post()
+        if self.dashboard is not None:
+            try:
+                self.dashboard.record_mode(mode, res["games"], mode_wall)
+            except Exception:
+                pass
+
+    def finish_run(self, verdict: str) -> None:
+        self.verdict = verdict
+        self.running = False
+        self._post()
+
+
 def run_mode(mode: str, pool_snakes: List[PoolSnake], variant_spec: Any, baseline_spec: Any,
              target: str, saw_improvement: bool, max_games: int = MAX_GAMES,
              rng: Optional[random.Random] = None,
-             local_pool: Optional[LocalMovePool] = None) -> Dict[str, Any]:
+             local_pool: Optional[LocalMovePool] = None,
+             progress_cb: Optional[Any] = None) -> Dict[str, Any]:
     rng = rng or random.Random()
     monitor = dec.ModeMonitor(target, saw_improvement=saw_improvement, max_games=max_games)
+    t_mode0 = time.perf_counter()
     inflight: Dict[Any, int] = {}
     results_buffer: Dict[int, Optional[GameStats]] = {}
     cycle_pairs: List[Tuple[PoolSnake, PoolSnake]] = []
@@ -543,6 +620,11 @@ def run_mode(mode: str, pool_snakes: List[PoolSnake], variant_spec: Any, baselin
                     continue
                 evaluated.append(gs)
                 res = monitor.update(gs.d)
+                if progress_cb is not None:
+                    try:
+                        progress_cb(mode, monitor, time.perf_counter() - t_mode0)
+                    except Exception:
+                        pass
                 if res is not None:
                     monitor_result = res
                     break
@@ -581,21 +663,31 @@ def run_mode(mode: str, pool_snakes: List[PoolSnake], variant_spec: Any, baselin
 
 def run_ab_test(target: str, modes: List[str], pool_snakes: List[PoolSnake],
                 variant_spec: Any, baseline_spec: Any, max_games: int = MAX_GAMES,
-                seed: int = 1) -> Dict[str, Any]:
+                seed: int = 1, dashboard: Optional[DashboardClient] = None,
+                desc: str = "") -> Dict[str, Any]:
     target = target.upper()
     saw = False
     mode_results: List[Dict[str, Any]] = []
     verdict = None
+    reporter = DashboardReporter(desc, target, modes, max_games, dashboard)
     pool = LocalMovePool(variant_spec, baseline_spec, workers=os.cpu_count())
     pool.warmup()
     try:
         for mode in modes:
+            reporter.start_mode(mode)
+            t_mode0 = time.perf_counter()
+
+            def cb(_mode: str, monitor: Any, elapsed: float) -> None:
+                reporter.update_game(_mode, monitor, elapsed)
+
             res = run_mode(mode, pool_snakes, variant_spec, baseline_spec,
                            target, saw, max_games=max_games, rng=random.Random(seed),
-                           local_pool=pool)
+                           local_pool=pool, progress_cb=cb)
+            mode_wall = time.perf_counter() - t_mode0
             mode_results.append(res)
             print(f"[{mode}] {res['result']} — {res['reason']} "
                   f"(games={res['games']}, sum_d={res['sum_d']:+.1f})", flush=True)
+            reporter.finish_mode(mode, res, mode_wall)
             if res["result"] == "REVERT":
                 verdict = "REVERT"
                 break
@@ -605,6 +697,7 @@ def run_ab_test(target: str, modes: List[str], pool_snakes: List[PoolSnake],
         pool.shutdown()
     if verdict is None:
         verdict = "KEEP" if (target == "IMPROVEMENT" and saw) else "PARITY"
+    reporter.finish_run(verdict)
     return {"verdict": verdict, "target": target, "modes": mode_results}
 
 
@@ -757,6 +850,10 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     ap.add_argument("--variant-module", default=DEFAULT_VARIANT_MODULE)
     ap.add_argument("--benchmark-games", type=int, default=0,
                     help="run a base-vs-base throughput benchmark of N games/mode and exit")
+    ap.add_argument("--dashboard-port", type=int, default=8888,
+                    help="port for the live dashboard (default 8888)")
+    ap.add_argument("--no-dashboard", action="store_true",
+                    help="do not start/stream to the live dashboard")
     ap.add_argument("--seed", type=int, default=1)
     return ap.parse_args(argv)
 
@@ -778,8 +875,15 @@ def main(argv: Optional[List[str]] = None) -> int:
         raise SystemExit("ERROR: --target is required (PARITY or IMPROVEMENT)")
     load_strategy_module(args.variant_module)
     print(f"A/B target={args.target} modes={modes} pool={args.pool}")
+    dashboard = None
+    if not args.no_dashboard:
+        try:
+            dashboard = ensure_dashboard_running(args.dashboard_port)
+        except Exception as exc:
+            print(f"  [!] dashboard unavailable: {exc}")
     result = run_ab_test(args.target, modes, pool_snakes, args.variant_module,
-                         args.baseline_module, max_games=MAX_GAMES, seed=args.seed)
+                         args.baseline_module, max_games=MAX_GAMES, seed=args.seed,
+                         dashboard=dashboard, desc=args.desc)
     print(f"\nVERDICT: {result['verdict']} (target {result['target']})")
     return 0
 
