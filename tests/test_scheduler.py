@@ -31,7 +31,8 @@ class TestScheduler(unittest.TestCase):
             gs.d = 0.0
             return gs
 
-        with mock.patch.object(ab_test, "simulate_game", side_effect=fake):
+        with mock.patch.object(ab_test, "max_concurrent_games", return_value=3), \
+                mock.patch.object(ab_test, "simulate_game", side_effect=fake):
             res = ab_test.run_mode("standard", opps, None, None, "PARITY", False, max_games=12)
         self.assertFalse(overlap[0])
         self.assertLessEqual(max_active[0], 3)

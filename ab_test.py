@@ -10,16 +10,24 @@ all four seats randomized, candidate pairs balanced in shuffled cycles.
 Per-game statistic d = placement points(variant) - placement points(baseline).
 Decision: sequential moving-boundary test implemented in claude/ab_decision.py.
 
-Opponent load and health:
-  * browser User-Agent on every opponent request
-  * per-endpoint cap 5 move requests/second (token bucket)
-  * at most 1 concurrent game per opponent author, at most 3 concurrent games
-  * opponent move requests are issued async, in parallel with local compute
-  * health alarm (per run only): drop an opponent for the rest of the run when
-    timeouts/HTTP errors exceed 2% over its rolling last 1,000 move requests
-    (minimum 500 requests before the trigger can fire) or after 5 consecutive
-    timeouts/errors. A drop is logged with opponent, trigger and game number.
-    If a drop leaves a mode under 2 opponents, that mode aborts INCONCLUSIVE.
+Execution model:
+  * Local strategies run in separate processes, one process per local snake per
+    game (variant and baseline compute in parallel; no global lock).
+  * Opponent move requests are issued async, in parallel with local compute.
+    A turn advances when both local moves are done and every opponent reply has
+    arrived or the 500 ms deadline passes. A missed deadline or opponent error
+    makes that snake move straight, counts as a timeout for the health alarm,
+    and the turn proceeds (never waits past the deadline, never replays).
+  * Concurrency: up to 3 concurrent games, bounded by available cores at 2 cores
+    per game and at most 1 concurrent game per opponent author.
+  * Games end when snakes die. A game that reaches 2,000 turns aborts as a
+    harness error and is reported (never scored as a tie).
+
+Opponent health alarm (per run only): drop an opponent for the rest of the run
+when timeouts/HTTP errors exceed 2% over its rolling last 1,000 move requests
+(minimum 500 requests before the trigger can fire) or after 5 consecutive
+timeouts/errors. A drop is logged with opponent, trigger and game number. If a
+drop leaves a mode under 2 opponents, that mode aborts INCONCLUSIVE.
 """
 from __future__ import annotations
 
@@ -29,6 +37,7 @@ import concurrent.futures as cf
 import importlib
 import importlib.util
 import json
+import multiprocessing as mp
 import os
 import random
 import sys
@@ -54,11 +63,14 @@ MAX_GAMES: int = dec.MAX_GAMES
 MIN_GAMES: int = dec.MIN_GAMES
 
 W = H = 11
-MAX_TURNS = 300
+HARNESS_TURN_LIMIT = 2000
+LOCAL_WAIT_S = 5.0
+PLAYER_DEADLINE_S = 0.5
 TIMEOUT_S = 0.5
 MOVE_TIMEOUT_MS = 500
 RATE_PER_S = 5.0
 MAX_CONCURRENT_GAMES = 3
+CORES_PER_GAME = 2
 HTTP_TIMEOUT_S = 10.0
 
 UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -71,6 +83,24 @@ if (HARNESS_DIR.parent / "strategies").exists():
 else:
     DEFAULT_BASELINE_MODULE = "example_snakes.baseline"
     DEFAULT_VARIANT_MODULE = "example_snakes.variant"
+
+
+class HarnessGameError(Exception):
+    pass
+
+
+def max_concurrent_games() -> int:
+    cores = os.cpu_count() or 1
+    return max(1, min(MAX_CONCURRENT_GAMES, cores // CORES_PER_GAME))
+
+
+def author_concurrency_cap(opps: List["Opponent"]) -> int:
+    counts: Dict[str, int] = {}
+    for o in opps:
+        counts[o.author] = counts.get(o.author, 0) + 1
+    solo = sum(1 for c in counts.values() if c >= 2)
+    singles = sum(1 for c in counts.values() if c == 1)
+    return max(1, min(MAX_CONCURRENT_GAMES, solo + singles // 2))
 
 
 # --------------------------------------------------------------------------- strategy loading
@@ -106,7 +136,81 @@ def load_strategy_module(module_or_path: str) -> Any:
     return mod
 
 
-_local_lock = threading.Lock()
+def _local_worker_main(spec: str, conn: Any) -> None:
+    try:
+        mod = load_strategy_module(spec)
+    except Exception:
+        try:
+            conn.send("error")
+        except Exception:
+            pass
+        return
+    conn.send("ready")
+    while True:
+        try:
+            msg = conn.recv()
+        except (EOFError, OSError):
+            break
+        if msg is None:
+            break
+        payload, mode = msg
+        t0 = time.perf_counter()
+        try:
+            mv = mod.choose_move(payload, wrap=False, constrictor=(mode == "constrictor"))
+        except Exception:
+            mv = None
+        dt = time.perf_counter() - t0
+        if mv not in ("up", "down", "left", "right"):
+            mv = None
+        conn.send((mv, dt))
+    try:
+        conn.close()
+    except Exception:
+        pass
+
+
+class _LocalWorker:
+    """One local strategy process (one local snake for one game)."""
+
+    def __init__(self, spec: str):
+        ctx = mp.get_context("spawn")
+        parent_conn, child_conn = ctx.Pipe()
+        self.conn = parent_conn
+        self.proc = ctx.Process(target=_local_worker_main, args=(spec, child_conn), daemon=True)
+        self.proc.start()
+        child_conn.close()
+        if not self.conn.poll(LOCAL_WAIT_S):
+            self.close()
+            raise HarnessGameError("local strategy process failed to start")
+        try:
+            ready = self.conn.recv()
+        except Exception:
+            ready = "error"
+        if ready != "ready":
+            self.close()
+            raise HarnessGameError(f"local strategy process failed to load '{spec}'")
+
+    def send(self, payload: Dict[str, Any], mode: str) -> None:
+        self.conn.send((payload, mode))
+
+    def recv(self, timeout: float = LOCAL_WAIT_S) -> Tuple[Optional[str], float]:
+        if not self.conn.poll(timeout):
+            raise HarnessGameError(f"local strategy process did not respond within {timeout:.0f}s")
+        return self.conn.recv()
+
+    def close(self) -> None:
+        try:
+            self.conn.send(None)
+        except Exception:
+            pass
+        try:
+            self.conn.close()
+        except Exception:
+            pass
+        self.proc.join(timeout=2.0)
+        if self.proc.is_alive():
+            self.proc.terminate()
+            self.proc.join(timeout=2.0)
 
 
 def _xy(p: Any) -> Tuple[int, int]:
@@ -158,7 +262,6 @@ class Opponent:
             self._last_req = now
 
     def record(self, error: bool, mode: str, game_number: int) -> Optional[str]:
-        """Record one move-request outcome; return a drop trigger string if it just fired."""
         with self._health_lock:
             self.total_requests += 1
             self.window.append(1 if error else 0)
@@ -180,7 +283,6 @@ class Opponent:
 
 
 def load_opponents(path: str) -> Dict[str, List[Opponent]]:
-    """Load opponents.json; fail loudly if missing or any mode has under 2 opponents."""
     p = Path(path)
     if not p.is_file():
         raise SystemExit(f"ERROR: opponents file not found: {path}")
@@ -214,7 +316,6 @@ def load_opponents(path: str) -> Dict[str, List[Opponent]]:
             shared[key] = opp
             opps.append(opp)
         by_mode[mode] = opps
-    # dedupe within a mode while preserving order (same endpoint listed twice)
     for mode in MODES:
         seen = set()
         uniq = []
@@ -323,7 +424,7 @@ class GameStats:
     drops: List[Tuple[str, str, int]] = field(default_factory=list)
 
 
-def simulate_game(mode: str, variant_mod: Any, baseline_mod: Any,
+def simulate_game(mode: str, variant_spec: str, baseline_spec: str,
                   opp_a: Opponent, opp_b: Opponent, game_num: int, seed: int,
                   drop_sink: Optional[List] = None) -> GameStats:
     rng = random.Random(seed)
@@ -333,20 +434,11 @@ def simulate_game(mode: str, variant_mod: Any, baseline_mod: Any,
     spawns = spawn_positions(game_num)
     snakes: List[Dict[str, Any]] = []
     role_of: Dict[str, str] = {}
-    mod_of: Dict[str, Any] = {}
     opp_of: Dict[str, Optional[Opponent]] = {}
     for (role, name), pos in zip(roles, spawns):
         sid = f"{role}_{name}" if role != "opp" else f"opp_{name}"
         role_of[sid] = role
-        if role == "variant":
-            mod_of[sid] = variant_mod
-            opp_of[sid] = None
-        elif role == "baseline":
-            mod_of[sid] = baseline_mod
-            opp_of[sid] = None
-        else:
-            opp_of[sid] = opp_a if name == opp_a.slug else opp_b
-            mod_of[sid] = None
+        opp_of[sid] = (opp_a if name == opp_a.slug else opp_b) if role == "opp" else None
         snakes.append({"id": sid, "name": name, "health": 100,
                        "body": [{"x": pos[0], "y": pos[1]}] * 3,
                        "head": {"x": pos[0], "y": pos[1]}, "length": 3})
@@ -355,17 +447,26 @@ def simulate_game(mode: str, variant_mod: Any, baseline_mod: Any,
     food: List[Dict[str, Any]] = []
     turn = 0
     stats = GameStats()
-    t_game0 = time.perf_counter()
     local_s = 0.0
     opp_s = 0.0
     opp_exposed_s = 0.0
     overhead_s = 0.0
-    ex = cf.ThreadPoolExecutor(max_workers=4)
+    t_game0 = time.perf_counter()
+    w_variant = w_baseline = None
+    opp_ex = cf.ThreadPoolExecutor(max_workers=2)
     try:
-        while turn < MAX_TURNS:
+        t_spawn0 = time.perf_counter()
+        w_variant = _LocalWorker(variant_spec)
+        w_baseline = _LocalWorker(baseline_spec)
+        overhead_s += time.perf_counter() - t_spawn0
+        while True:
             alive = list(snakes)
             if len(alive) <= 1:
                 break
+            if turn >= HARNESS_TURN_LIMIT:
+                raise HarnessGameError(
+                    f"game {game_id} reached {HARNESS_TURN_LIMIT} turns without ending")
+            t_turn0 = time.perf_counter()
             if mode == "royale":
                 depth = min(turn // 25, (W + 1) // 2)
                 hazards = [{"x": x, "y": y} for x in range(W) for y in range(H)
@@ -381,53 +482,70 @@ def simulate_game(mode: str, variant_mod: Any, baseline_mod: Any,
             else:
                 food = []
 
-            def get_move(s: Dict[str, Any]):
-                payload = build_payload(mode, game_id, turn, alive, food, hazards, s)
-                sid = s["id"]
-                role = role_of[sid]
-                if role == "opp":
-                    opp = opp_of[sid]
-                    return sid, request_move(opp, payload)
-                with _local_lock:
-                    t0 = time.perf_counter()
-                    try:
-                        mv = mod_of[sid].choose_move(
-                            payload, wrap=False, constrictor=(mode == "constrictor"))
-                    except Exception:
-                        mv = None
-                    dt = time.perf_counter() - t0
-                if mv not in ("up", "down", "left", "right"):
-                    mv = None
-                return sid, (mv, dt, False)
+            # payload per snake
+            payloads = {s["id"]: build_payload(mode, game_id, turn, alive, food, hazards, s)
+                        for s in alive}
+            local_ids = [s["id"] for s in alive if role_of[s["id"]] in ("variant", "baseline")]
+            opp_ids = [s["id"] for s in alive if role_of[s["id"]] == "opp"]
 
-            t_turn0 = time.perf_counter()
-            turn_local = 0.0
-            turn_opp_max = 0.0
-            futs = [ex.submit(get_move, s) for s in alive]
+            # issue async opponent requests and local worker calls in parallel
+            t_issue = time.perf_counter()
+            deadline = t_issue + PLAYER_DEADLINE_S
+            opp_futs = {sid: opp_ex.submit(request_move, opp_of[sid], payloads[sid])
+                        for sid in opp_ids}
+            for sid in local_ids:
+                worker = w_variant if role_of[sid] == "variant" else w_baseline
+                worker.send(payloads[sid], mode)
+
+            # local moves (both workers compute in parallel)
+            local_dts = []
+            local_moves: Dict[str, Optional[str]] = {}
+            for sid in local_ids:
+                worker = w_variant if role_of[sid] == "variant" else w_baseline
+                mv, dt = worker.recv(LOCAL_WAIT_S)
+                local_moves[sid] = mv
+                local_dts.append(dt)
+            local_turn = max(local_dts) if local_dts else 0.0
+            local_s += local_turn
+
+            # wait for opponent replies up to the 500 ms deadline (never past it)
+            pending = [f for f in opp_futs.values() if not f.done()]
+            if pending:
+                remaining = deadline - time.perf_counter()
+                if remaining > 0:
+                    cf.wait(pending, timeout=remaining)
+
             moves: Dict[str, str] = {}
-            for fut in cf.as_completed(futs):
-                sid, (mv, dt, is_err) = fut.result()
-                role = role_of[sid]
-                if role == "opp":
-                    opp = opp_of[sid]
-                    opp_s += dt
-                    turn_opp_max = max(turn_opp_max, dt)
-                    err = bool(is_err) or mv is None or dt > (MOVE_TIMEOUT_MS / 1000.0)
-                    trigger = opp.record(err, mode, game_num)
-                    if trigger:
-                        stats.drops.append((opp.name, trigger, game_num))
-                        if drop_sink is not None:
-                            drop_sink.append((opp.name, trigger, game_num))
-                else:
-                    local_s += dt
-                    turn_local += dt
+            opp_elapsed_max = 0.0
+            for sid in local_ids:
+                mv = local_moves.get(sid)
                 if mv is None:
                     body = next(s["body"] for s in alive if s["id"] == sid)
                     mv = default_move(body)
                 moves[sid] = mv
-            turn_wall = time.perf_counter() - t_turn0
-            opp_exposed_s += max(0.0, turn_opp_max - turn_local)
-            overhead_s += max(0.0, turn_wall - max(turn_local, turn_opp_max))
+            for sid in opp_ids:
+                opp = opp_of[sid]
+                fut = opp_futs[sid]
+                if fut.done():
+                    mv, dt, is_err = fut.result()
+                    opp_s += dt
+                    opp_elapsed_max = max(opp_elapsed_max, dt)
+                    err = bool(is_err) or mv is None or dt > PLAYER_DEADLINE_S
+                else:
+                    mv = None
+                    opp_elapsed_max = max(opp_elapsed_max, PLAYER_DEADLINE_S)
+                    err = True  # missed the 500 ms deadline
+                trigger = opp.record(err, mode, game_num)
+                if trigger:
+                    stats.drops.append((opp.name, trigger, game_num))
+                    if drop_sink is not None:
+                        drop_sink.append((opp.name, trigger, game_num))
+                if mv is None:
+                    body = next(s["body"] for s in alive if s["id"] == sid)
+                    mv = default_move(body)
+                moves[sid] = mv
+
+            opp_exposed_s += max(0.0, opp_elapsed_max - local_turn)
 
             board = {"width": W, "height": H, "food": food, "hazards": hazards}
             nb, all_s = simulate_turn(
@@ -439,9 +557,15 @@ def simulate_game(mode: str, variant_mod: Any, baseline_mod: Any,
             for s in all_s:
                 if s["eliminated"] and death_turn.get(s["id"]) is None:
                     death_turn[s["id"]] = turn
+            turn_wall = time.perf_counter() - t_turn0
+            overhead_s += max(0.0, turn_wall - max(local_turn, opp_elapsed_max))
             turn += 1
     finally:
-        ex.shutdown(wait=False)
+        if w_variant is not None:
+            w_variant.close()
+        if w_baseline is not None:
+            w_baseline.close()
+        opp_ex.shutdown(wait=False)
 
     ids = list(death_turn)
     dt_map = {i: (death_turn[i] if death_turn[i] is not None else 10 ** 9) for i in ids}
@@ -477,7 +601,7 @@ def _pairs(opps: List[Opponent]) -> List[Tuple[Opponent, Opponent]]:
     return [(opps[i], opps[j]) for i in range(len(opps)) for j in range(i + 1, len(opps))]
 
 
-def run_mode(mode: str, mode_opponents: List[Opponent], variant_mod: Any, baseline_mod: Any,
+def run_mode(mode: str, mode_opponents: List[Opponent], variant_spec: Any, baseline_spec: Any,
              target: str, saw_improvement: bool, max_games: int = MAX_GAMES,
              rng: Optional[random.Random] = None) -> Dict[str, Any]:
     """Run one mode until the ModeMonitor decides or opponents fall below 2."""
@@ -492,6 +616,7 @@ def run_mode(mode: str, mode_opponents: List[Opponent], variant_mod: Any, baseli
     next_eval = 1
     monitor_result: Optional[Tuple[str, str]] = None
     evaluated: List[GameStats] = []
+    conc = max_concurrent_games()
 
     def available() -> List[Opponent]:
         return [o for o in mode_opponents if not o.dropped]
@@ -520,7 +645,8 @@ def run_mode(mode: str, mode_opponents: List[Opponent], variant_mod: Any, baseli
         au = {a.author, b.author}
         busy_authors.update(au)
         seed = rng.randint(1, 2 ** 31 - 1)
-        fut = ex.submit(simulate_game, mode, variant_mod, baseline_mod, a, b, gnum, seed, drop_log)
+        fut = ex.submit(simulate_game, mode, variant_spec, baseline_spec, a, b, gnum, seed,
+                        drop_log)
         inflight[fut] = (gnum, au)
         return True
 
@@ -529,11 +655,16 @@ def run_mode(mode: str, mode_opponents: List[Opponent], variant_mod: Any, baseli
         busy_authors.difference_update(au)
         try:
             results_buffer[gnum] = fut.result()
-        except Exception as exc:  # harness failure is not a snake result
-            print(f"[WARN] harness game failure (not counted): {exc}")
+        except HarnessGameError as exc:
+            print(f"[HARNESS ERROR] mode={mode} game={gnum}: {exc} — aborted, not scored",
+                  flush=True)
+            results_buffer[gnum] = None
+        except Exception as exc:
+            print(f"[WARN] harness game failure mode={mode} game={gnum} (not counted): {exc}",
+                  flush=True)
             results_buffer[gnum] = None
 
-    with cf.ThreadPoolExecutor(max_workers=MAX_CONCURRENT_GAMES) as ex:
+    with cf.ThreadPoolExecutor(max_workers=conc) as ex:
         while monitor_result is None:
             while monitor_result is None and next_eval in results_buffer:
                 gs = results_buffer.pop(next_eval)
@@ -549,7 +680,7 @@ def run_mode(mode: str, mode_opponents: List[Opponent], variant_mod: Any, baseli
                 break
             if len(available()) < 2:
                 break
-            while len(inflight) < MAX_CONCURRENT_GAMES and game_launched < max_games:
+            while len(inflight) < conc and game_launched < max_games:
                 if not launch_one(ex):
                     break
             if not inflight:
@@ -587,14 +718,14 @@ def run_mode(mode: str, mode_opponents: List[Opponent], variant_mod: Any, baseli
 
 
 def run_ab_test(target: str, modes: List[str], opponents: Dict[str, List[Opponent]],
-                variant_mod: Any, baseline_mod: Any, max_games: int = MAX_GAMES,
+                variant_spec: Any, baseline_spec: Any, max_games: int = MAX_GAMES,
                 seed: int = 1) -> Dict[str, Any]:
     target = target.upper()
     saw = False
     mode_results: List[Dict[str, Any]] = []
     verdict = None
     for mode in modes:
-        res = run_mode(mode, opponents[mode], variant_mod, baseline_mod,
+        res = run_mode(mode, opponents[mode], variant_spec, baseline_spec,
                        target, saw, max_games=max_games, rng=random.Random(seed))
         mode_results.append(res)
         for name, trigger, gnum in res["drops"]:
@@ -614,17 +745,28 @@ def run_ab_test(target: str, modes: List[str], opponents: Dict[str, List[Opponen
     return {"verdict": verdict, "target": target, "modes": mode_results}
 
 
-def benchmark(modes: List[str], opponents: Dict[str, List[Opponent]], baseline_mod: Any,
+def benchmark(modes: List[str], opponents: Dict[str, List[Opponent]], baseline_spec: Any,
               games_per_mode: int, seed: int = 1) -> Dict[str, Any]:
-    """Base-vs-base throughput benchmark with per-mode timing breakdown."""
     out: Dict[str, Any] = {}
     for mode in modes:
+        mode_opps = opponents[mode]
+        cores_cap = max_concurrent_games()
+        author_cap = author_concurrency_cap(mode_opps)
+        effective = min(cores_cap, author_cap)
+        if author_cap < cores_cap:
+            binding = "author"
+        elif cores_cap < author_cap:
+            binding = "cores"
+        else:
+            binding = "tie"
         t0 = time.perf_counter()
-        res = run_benchmark_mode(mode, opponents[mode], baseline_mod, games_per_mode, seed)
+        res = run_benchmark_mode(mode, mode_opps, baseline_spec, games_per_mode, seed, effective)
         wall = time.perf_counter() - t0
         gpm = res["games"] / (wall / 60.0) if wall > 0 else 0.0
         out[mode] = {
-            "games": res["games"], "wall_s": round(wall, 2),
+            "games": res["games"],
+            "harness_errors": res["harness_errors"],
+            "wall_s": round(wall, 2),
             "games_per_min": round(gpm, 2),
             "turn_wall_s": round(res["wall_s"], 2),
             "local_compute_s": round(res["local_s"], 2),
@@ -635,29 +777,80 @@ def benchmark(modes: List[str], opponents: Dict[str, List[Opponent]], baseline_m
             "overhead_share": round(res["overhead_s"] / wall, 3) if wall else None,
             "turns": res["turns"],
             "avg_turns_per_game": round(res["turns"] / max(1, res["games"]), 1),
-            "avg_game_wall_s": round(res["wall_s"] / max(1, res["games"]), 2),
+            "avg_game_wall_s": round(wall / max(1, res["games"]), 2),
             "avg_local_s_per_game": round(res["local_s"] / max(1, res["games"]), 3),
             "avg_opp_s_per_game": round(res["opp_s"] / max(1, res["games"]), 3),
+            "cores_cap": cores_cap,
+            "author_cap": author_cap,
+            "effective_concurrency": effective,
+            "binding_constraint": binding,
+            "est_300_games_min": round(300.0 / gpm, 1) if gpm else None,
             "est_400_games_min": round(400.0 / gpm, 1) if gpm else None,
             "est_800_games_min": round(800.0 / gpm, 1) if gpm else None,
         }
     return out
 
 
-def run_benchmark_mode(mode: str, mode_opponents: List[Opponent], baseline_mod: Any,
-                       games: int, seed: int) -> Dict[str, Any]:
+def run_benchmark_mode(mode: str, mode_opponents: List[Opponent], baseline_spec: Any,
+                       games: int, seed: int, concurrency: int) -> Dict[str, Any]:
     rng = random.Random(seed)
-    pairs = _pairs(mode_opponents)
-    rng.shuffle(pairs)
+    concurrency = max(1, concurrency)
     stats: List[GameStats] = []
-    # base vs base: variant slot also uses baseline module
-    for g in range(1, games + 1):
-        pair = pairs[(g - 1) % len(pairs)]
-        gs = simulate_game(mode, baseline_mod, baseline_mod, pair[0], pair[1], g,
-                           rng.randint(1, 2 ** 31 - 1))
-        stats.append(gs)
+    harness_errors = 0
+    busy_authors: set = set()
+    inflight: Dict[Any, set] = {}
+    cycle: List[Tuple[Opponent, Opponent]] = []
+    launched = 0
+    game_num = 0
+
+    def launch_one(ex: cf.ThreadPoolExecutor) -> bool:
+        nonlocal launched, game_num
+        if launched >= games:
+            return False
+        if not cycle:
+            pairs = _pairs(mode_opponents)
+            rng.shuffle(pairs)
+            cycle.extend(pairs)
+        pick = None
+        for i, (a, b) in enumerate(cycle):
+            if {a.author, b.author} & busy_authors:
+                continue
+            pick = i
+            break
+        if pick is None:
+            return False
+        a, b = cycle.pop(pick)
+        launched += 1
+        game_num += 1
+        au = {a.author, b.author}
+        busy_authors.update(au)
+        fut = ex.submit(simulate_game, mode, baseline_spec, baseline_spec, a, b,
+                        game_num, rng.randint(1, 2 ** 31 - 1))
+        inflight[fut] = au
+        return True
+
+    with cf.ThreadPoolExecutor(max_workers=concurrency) as ex:
+        while launched < games or inflight:
+            while len(inflight) < concurrency and launched < games:
+                if not launch_one(ex):
+                    break
+            if not inflight:
+                break
+            done_futs, _ = cf.wait(list(inflight), return_when=cf.FIRST_COMPLETED)
+            for fut in done_futs:
+                au = inflight.pop(fut)
+                busy_authors -= au
+                try:
+                    stats.append(fut.result())
+                except HarnessGameError as exc:
+                    harness_errors += 1
+                    print(f"[HARNESS ERROR] mode={mode}: {exc} — aborted, not scored", flush=True)
+                except Exception as exc:
+                    harness_errors += 1
+                    print(f"[WARN] benchmark game failure mode={mode}: {exc}", flush=True)
     return {
         "games": len(stats),
+        "harness_errors": harness_errors,
         "wall_s": sum(s.wall_s for s in stats),
         "local_s": sum(s.local_s for s in stats),
         "opp_s": sum(s.opp_s for s in stats),
@@ -702,26 +895,27 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parse_args(argv)
     modes = parse_modes(args.modes)
     opponents = load_opponents(args.opponents)
-    baseline_mod = load_strategy_module(args.baseline_module)
+    # validate both local strategy specs load before starting
+    load_strategy_module(args.baseline_module)
 
     if args.benchmark_games > 0:
         print(f"Benchmark: {args.benchmark_games} base-vs-base games/mode, modes={modes}")
-        result = benchmark(modes, opponents, baseline_mod, args.benchmark_games, args.seed)
+        result = benchmark(modes, opponents, args.baseline_module, args.benchmark_games, args.seed)
         print(json.dumps(result, indent=2))
         return 0
 
     if not args.target:
         raise SystemExit("ERROR: --target is required (PARITY or IMPROVEMENT)")
+    load_strategy_module(args.variant_module)
     if not args.skip_smoke:
         for mode in modes:
             for opp in opponents[mode]:
                 if not check_opponent_info(opp):
                     print(f"[WARN] opponent info call failed: {opp.name} ({opp.base_url})",
                           flush=True)
-    variant_mod = load_strategy_module(args.variant_module)
     print(f"A/B target={args.target} modes={modes} opponents={args.opponents}")
-    result = run_ab_test(args.target, modes, opponents, variant_mod, baseline_mod,
-                         max_games=MAX_GAMES, seed=args.seed)
+    result = run_ab_test(args.target, modes, opponents, args.variant_module,
+                         args.baseline_module, max_games=MAX_GAMES, seed=args.seed)
     print(f"\nVERDICT: {result['verdict']} (target {result['target']})")
     return 0
 

@@ -1,0 +1,91 @@
+import json
+import os
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
+
+import ab_test
+from ab_test import GameStats, HarnessGameError, Opponent
+
+
+class _UpHandler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length", "0"))
+        self.rfile.read(n)
+        body = json.dumps({"move": "up"}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *a):
+        pass
+
+
+class TestThroughput(unittest.TestCase):
+    def test_author_concurrency_cap(self):
+        def mk(author, n):
+            return [Opponent(f"{author}{i}", f"{author}{i}", "http://x", author) for i in range(n)]
+        self.assertEqual(ab_test.author_concurrency_cap(mk("a", 1) + mk("b", 1)), 1)
+        self.assertEqual(ab_test.author_concurrency_cap(mk("a", 2)), 1)
+        self.assertEqual(ab_test.author_concurrency_cap(sum([mk(chr(97 + i), 1) for i in range(6)], [])), 3)
+        self.assertEqual(ab_test.author_concurrency_cap(mk("a", 3) + sum([mk(chr(98 + i), 1) for i in range(7)], [])), 3)
+
+    def test_max_concurrent_games_bounded_by_cores(self):
+        self.assertLessEqual(ab_test.max_concurrent_games(), 3)
+        self.assertGreaterEqual(ab_test.max_concurrent_games(), 1)
+
+    def test_turn_limit_is_2000_and_not_scored(self):
+        self.assertEqual(ab_test.HARNESS_TURN_LIMIT, 2000)
+        self.assertFalse(hasattr(ab_test, "MAX_TURNS"))
+        opps = [Opponent("a", "A", "http://a", "authA"), Opponent("b", "B", "http://b", "authB")]
+
+        def fake(*args, **kwargs):
+            raise HarnessGameError("reached 2000 turns")
+
+        with mock.patch.object(ab_test, "simulate_game", side_effect=fake):
+            res = ab_test.run_mode("standard", opps, None, None, "PARITY", False, max_games=3)
+        self.assertEqual(res["games"], 0)
+
+    def test_local_worker_process_returns_valid_move(self):
+        w = ab_test._LocalWorker("example_snakes.baseline")
+        try:
+            snakes = [
+                {"id": "variant_a", "name": "variant", "health": 100,
+                 "body": [{"x": 5, "y": 5}] * 3, "head": {"x": 5, "y": 5}, "length": 3},
+                {"id": "baseline_b", "name": "baseline", "health": 100,
+                 "body": [{"x": 1, "y": 1}] * 3, "head": {"x": 1, "y": 1}, "length": 3},
+            ]
+            payload = ab_test.build_payload("standard", "g1", 0, snakes, [], [], snakes[0])
+            w.send(payload, "standard")
+            mv, dt = w.recv(10.0)
+            self.assertIn(mv, ("up", "down", "left", "right"))
+            self.assertGreaterEqual(dt, 0.0)
+        finally:
+            w.close()
+
+    def test_simulate_game_constrictor_with_local_mock_opponents(self):
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), _UpHandler)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            port = srv.server_address[1]
+            oa = Opponent("oa", "OA", f"http://127.0.0.1:{port}", "AuthA")
+            ob = Opponent("ob", "OB", f"http://127.0.0.1:{port}", "AuthB")
+            gs = ab_test.simulate_game("constrictor", "example_snakes.baseline",
+                                       "example_snakes.baseline", oa, ob, 1, 123)
+            self.assertGreater(gs.turns, 0)
+            self.assertLess(gs.turns, 2000)
+            self.assertIn("variant", gs.points)
+            self.assertIn("baseline", gs.points)
+            self.assertGreaterEqual(gs.d, -3.0)
+            self.assertLessEqual(gs.d, 3.0)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
+if __name__ == "__main__":
+    unittest.main()
