@@ -3,12 +3,12 @@
 # Copyright (C) 2026 Davis Stanko (https://davisstanko.com)
 # License: GPL-3.0-only (see LICENSE.md).
 """
-ab_test.py — Single-stage 4-snake A/B harness (see claude/README.md).
+ab_test.py — Single-stage 4-snake A/B harness (see README.md).
 
 Every game: variant + baseline + 2 local pool snakes, all four seats randomized,
 pool pairs balanced in shuffled cycles. Per-game statistic
 d = placement points(variant) - placement points(baseline).
-Decision: sequential moving-boundary test implemented in claude/ab_decision.py.
+Decision: sequential moving-boundary test implemented in ab_decision.py.
 
 Execution model:
   * Pool snakes are the existing local pool implementations (local snake-zoo
@@ -44,7 +44,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 HARNESS_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = HARNESS_DIR.parent if (HARNESS_DIR.parent / "strategies").exists() else HARNESS_DIR
-for _p in (str(HARNESS_DIR), str(HARNESS_DIR / "claude"), str(PROJECT_ROOT)):
+for _p in (str(HARNESS_DIR), str(PROJECT_ROOT)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
