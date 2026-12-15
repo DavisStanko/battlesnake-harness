@@ -128,7 +128,8 @@ class TestDashboard(unittest.TestCase):
 
     def test_html_render_mentions_three_mode_matrix_not_pool_duel(self):
         html = dash.render_html_with_state(dash.build_api_data({}, mode_timings=[]))
-        self.assertIn("Self-Play Matrix", html)
+        self.assertIn("Validation Pipeline", html)
+        self.assertNotIn("Self-Play Matrix", html)
         for label in dash.MODE_LABELS.values():
             self.assertIn(label, html)
         self.assertNotIn("Duel", html)

@@ -436,7 +436,6 @@ _HTML_TEMPLATE = """<!doctype html>
     padding: 1.25rem 1.5rem; margin-bottom: 1.5rem; backdrop-filter: blur(14px); box-shadow: 0 10px 30px rgba(0,0,0,0.35); }
   .stage-rail-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.85rem; }
   .pipeline-title { font-size: 1.05rem; font-weight: 800; letter-spacing: -0.01em; display: flex; align-items: center; gap: 0.5rem; }
-  .pipeline-subtitle { font-size: 0.8rem; font-weight: 600; color: var(--text-muted); font-family: var(--pipeline-font-mono); }
   .data-table { width: 100%; border-collapse: collapse; font-family: var(--pipeline-font-mono); font-variant-numeric: tabular-nums; }
   .data-table th { background: var(--pipeline-th-bg); color: var(--text-muted); font-size: var(--pipeline-font-sm); font-weight: 700;
     text-transform: uppercase; letter-spacing: 0.05em; padding: 0.6rem 0.75rem; border-bottom: 1px solid var(--card-border);
@@ -486,7 +485,6 @@ _HTML_TEMPLATE = """<!doctype html>
 <div class="stage-rail-card" id="pipelineCard">
   <div class="stage-rail-header">
     <span class="pipeline-title">⚡ Validation Pipeline</span>
-    <span class="pipeline-subtitle" id="pipelineSubtitle">Self-Play Matrix</span>
   </div>
   <div id="matrixTableWrap">
     <table class="data-table live-matrix-table" id="matrixTable">
