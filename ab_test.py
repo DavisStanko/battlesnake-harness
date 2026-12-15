@@ -316,6 +316,8 @@ class GameStats:
     wall_s: float = 0.0
     local_s: float = 0.0
     opp_s: float = 0.0
+    opp_exposed_s: float = 0.0
+    overhead_s: float = 0.0
     d: float = 0.0
     points: Dict[str, float] = field(default_factory=dict)
     drops: List[Tuple[str, str, int]] = field(default_factory=list)
@@ -356,6 +358,8 @@ def simulate_game(mode: str, variant_mod: Any, baseline_mod: Any,
     t_game0 = time.perf_counter()
     local_s = 0.0
     opp_s = 0.0
+    opp_exposed_s = 0.0
+    overhead_s = 0.0
     ex = cf.ThreadPoolExecutor(max_workers=4)
     try:
         while turn < MAX_TURNS:
@@ -396,6 +400,9 @@ def simulate_game(mode: str, variant_mod: Any, baseline_mod: Any,
                     mv = None
                 return sid, (mv, dt, False)
 
+            t_turn0 = time.perf_counter()
+            turn_local = 0.0
+            turn_opp_max = 0.0
             futs = [ex.submit(get_move, s) for s in alive]
             moves: Dict[str, str] = {}
             for fut in cf.as_completed(futs):
@@ -404,6 +411,7 @@ def simulate_game(mode: str, variant_mod: Any, baseline_mod: Any,
                 if role == "opp":
                     opp = opp_of[sid]
                     opp_s += dt
+                    turn_opp_max = max(turn_opp_max, dt)
                     err = bool(is_err) or mv is None or dt > (MOVE_TIMEOUT_MS / 1000.0)
                     trigger = opp.record(err, mode, game_num)
                     if trigger:
@@ -412,10 +420,14 @@ def simulate_game(mode: str, variant_mod: Any, baseline_mod: Any,
                             drop_sink.append((opp.name, trigger, game_num))
                 else:
                     local_s += dt
+                    turn_local += dt
                 if mv is None:
                     body = next(s["body"] for s in alive if s["id"] == sid)
                     mv = default_move(body)
                 moves[sid] = mv
+            turn_wall = time.perf_counter() - t_turn0
+            opp_exposed_s += max(0.0, turn_opp_max - turn_local)
+            overhead_s += max(0.0, turn_wall - max(turn_local, turn_opp_max))
 
             board = {"width": W, "height": H, "food": food, "hazards": hazards}
             nb, all_s = simulate_turn(
@@ -453,6 +465,8 @@ def simulate_game(mode: str, variant_mod: Any, baseline_mod: Any,
     stats.wall_s = time.perf_counter() - t_game0
     stats.local_s = local_s
     stats.opp_s = opp_s
+    stats.opp_exposed_s = opp_exposed_s
+    stats.overhead_s = overhead_s
     stats.points = by_role
     stats.d = by_role["variant"] - by_role["baseline"]
     return stats
@@ -564,6 +578,8 @@ def run_mode(mode: str, mode_opponents: List[Opponent], variant_mod: Any, baseli
         "wall_s": sum(g.wall_s for g in evaluated),
         "local_s": sum(g.local_s for g in evaluated),
         "opp_s": sum(g.opp_s for g in evaluated),
+        "opp_exposed_s": sum(g.opp_exposed_s for g in evaluated),
+        "overhead_s": sum(g.overhead_s for g in evaluated),
         "drops": drop_log,
         "inconclusive": inconclusive,
         "evaluated": evaluated,
@@ -612,7 +628,11 @@ def benchmark(modes: List[str], opponents: Dict[str, List[Opponent]], baseline_m
             "games_per_min": round(gpm, 2),
             "turn_wall_s": round(res["wall_s"], 2),
             "local_compute_s": round(res["local_s"], 2),
+            "local_compute_share": round(res["local_s"] / wall, 3) if wall else None,
             "opponent_request_s": round(res["opp_s"], 2),
+            "opponent_exposed_s": round(res["opp_exposed_s"], 2),
+            "overhead_s": round(res["overhead_s"], 2),
+            "overhead_share": round(res["overhead_s"] / wall, 3) if wall else None,
             "turns": res["turns"],
             "avg_turns_per_game": round(res["turns"] / max(1, res["games"]), 1),
             "avg_game_wall_s": round(res["wall_s"] / max(1, res["games"]), 2),
@@ -641,6 +661,8 @@ def run_benchmark_mode(mode: str, mode_opponents: List[Opponent], baseline_mod: 
         "wall_s": sum(s.wall_s for s in stats),
         "local_s": sum(s.local_s for s in stats),
         "opp_s": sum(s.opp_s for s in stats),
+        "opp_exposed_s": sum(s.opp_exposed_s for s in stats),
+        "overhead_s": sum(s.overhead_s for s in stats),
         "turns": sum(s.turns for s in stats),
     }
 
