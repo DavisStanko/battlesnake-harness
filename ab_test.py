@@ -69,7 +69,7 @@ PLAYER_DEADLINE_S = 0.5
 TIMEOUT_S = 0.5
 MOVE_TIMEOUT_MS = 500
 RATE_PER_S = 5.0
-MAX_CONCURRENT_GAMES = 4
+MAX_CONCURRENT_GAMES = 8
 HTTP_TIMEOUT_S = 10.0
 
 UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -121,81 +121,84 @@ def load_strategy_module(module_or_path: str) -> Any:
     return mod
 
 
-def _local_worker_main(spec: str, conn: Any) -> None:
+_WORKER_MODS: Dict[str, Any] = {}
+
+
+def _pool_init(variant_spec: str, baseline_spec: str) -> None:
+    _WORKER_MODS["variant"] = load_strategy_module(variant_spec)
+    _WORKER_MODS["baseline"] = load_strategy_module(baseline_spec)
+
+
+def _warm_task() -> None:
+    time.sleep(0.02)
+
+
+def _pool_move(which: str, payload: Dict[str, Any], mode: str) -> Tuple[Optional[str], float]:
+    mod = _WORKER_MODS.get(which)
+    t0 = time.perf_counter()
     try:
-        mod = load_strategy_module(spec)
+        mv = mod.choose_move(payload, wrap=False, constrictor=(mode == "constrictor")) if mod else None
     except Exception:
-        try:
-            conn.send("error")
-        except Exception:
-            pass
-        return
-    conn.send("ready")
-    while True:
-        try:
-            msg = conn.recv()
-        except (EOFError, OSError):
-            break
-        if msg is None:
-            break
-        payload, mode = msg
-        t0 = time.perf_counter()
-        try:
-            mv = mod.choose_move(payload, wrap=False, constrictor=(mode == "constrictor"))
-        except Exception:
-            mv = None
-        dt = time.perf_counter() - t0
-        if mv not in ("up", "down", "left", "right"):
-            mv = None
-        conn.send((mv, dt))
-    try:
-        conn.close()
-    except Exception:
-        pass
+        mv = None
+    dt = time.perf_counter() - t0
+    if mv not in ("up", "down", "left", "right"):
+        mv = None
+    return mv, dt
 
 
-class _LocalWorker:
-    """One local strategy process (one local snake for one game)."""
+class LocalMovePool:
+    """Shared local move work queue: one worker process per core pulling moves."""
 
-    def __init__(self, spec: str):
+    def __init__(self, variant_spec: str, baseline_spec: str, workers: Optional[int] = None):
+        self.workers = max(1, workers if workers is not None else (os.cpu_count() or 1))
         ctx = mp.get_context("spawn")
-        parent_conn, child_conn = ctx.Pipe()
-        self.conn = parent_conn
-        self.proc = ctx.Process(target=_local_worker_main, args=(spec, child_conn), daemon=True)
-        self.proc.start()
-        child_conn.close()
-        if not self.conn.poll(LOCAL_WAIT_S):
-            self.close()
-            raise HarnessGameError("local strategy process failed to start")
-        try:
-            ready = self.conn.recv()
-        except Exception:
-            ready = "error"
-        if ready != "ready":
-            self.close()
-            raise HarnessGameError(f"local strategy process failed to load '{spec}'")
+        self._ex = cf.ProcessPoolExecutor(
+            max_workers=self.workers, mp_context=ctx,
+            initializer=_pool_init, initargs=(variant_spec, baseline_spec))
+        self._lock = threading.Lock()
+        self._pending = 0
+        self._measuring = False
+        self._last_t = 0.0
+        self.empty_queue_s = 0.0
 
-    def send(self, payload: Dict[str, Any], mode: str) -> None:
-        self.conn.send((payload, mode))
+    def warmup(self) -> None:
+        futs = [self._ex.submit(_warm_task) for _ in range(self.workers * 2)]
+        for f in futs:
+            f.result()
 
-    def recv(self, timeout: float = LOCAL_WAIT_S) -> Tuple[Optional[str], float]:
-        if not self.conn.poll(timeout):
-            raise HarnessGameError(f"local strategy process did not respond within {timeout:.0f}s")
-        return self.conn.recv()
+    def submit(self, which: str, payload: Dict[str, Any], mode: str):
+        with self._lock:
+            if self._measuring and self._pending == 0:
+                now = time.perf_counter()
+                self.empty_queue_s += now - self._last_t
+                self._last_t = now
+            self._pending += 1
+        fut = self._ex.submit(_pool_move, which, payload, mode)
+        fut.add_done_callback(self._done)
+        return fut
 
-    def close(self) -> None:
-        try:
-            self.conn.send(None)
-        except Exception:
-            pass
-        try:
-            self.conn.close()
-        except Exception:
-            pass
-        self.proc.join(timeout=2.0)
-        if self.proc.is_alive():
-            self.proc.terminate()
-            self.proc.join(timeout=2.0)
+    def _done(self, _fut) -> None:
+        with self._lock:
+            self._pending -= 1
+            if self._measuring and self._pending == 0:
+                self._last_t = time.perf_counter()
+
+    def start_measure(self) -> None:
+        with self._lock:
+            self._pending = 0
+            self.empty_queue_s = 0.0
+            self._measuring = True
+            self._last_t = time.perf_counter()
+
+    def stop_measure(self) -> float:
+        with self._lock:
+            if self._measuring and self._pending == 0:
+                self.empty_queue_s += time.perf_counter() - self._last_t
+            self._measuring = False
+            return self.empty_queue_s
+
+    def shutdown(self) -> None:
+        self._ex.shutdown(wait=True)
 
 
 def _xy(p: Any) -> Tuple[int, int]:
@@ -443,7 +446,8 @@ def score_roles(role_of: Dict[str, str], death_turn: Dict[str, Optional[int]]) -
 
 def simulate_game(mode: str, variant_spec: str, baseline_spec: str,
                   opp_a: Opponent, opp_b: Opponent, game_num: int, seed: int,
-                  drop_sink: Optional[List] = None) -> GameStats:
+                  drop_sink: Optional[List] = None,
+                  local_pool: Optional[LocalMovePool] = None) -> GameStats:
     rng = random.Random(seed)
     roles = [("variant", "variant"), ("baseline", "baseline"),
              ("opp", opp_a.slug), ("opp", opp_b.slug)]
@@ -469,13 +473,10 @@ def simulate_game(mode: str, variant_spec: str, baseline_spec: str,
     opp_exposed_s = 0.0
     overhead_s = 0.0
     t_game0 = time.perf_counter()
-    w_variant = w_baseline = None
+    own_pool = local_pool is None
+    pool = local_pool if local_pool is not None else LocalMovePool(variant_spec, baseline_spec, workers=2)
     opp_ex = cf.ThreadPoolExecutor(max_workers=2)
     try:
-        t_spawn0 = time.perf_counter()
-        w_variant = _LocalWorker(variant_spec)
-        w_baseline = _LocalWorker(baseline_spec)
-        overhead_s += time.perf_counter() - t_spawn0
         while True:
             alive = list(snakes)
             if len(alive) <= 1:
@@ -483,7 +484,6 @@ def simulate_game(mode: str, variant_spec: str, baseline_spec: str,
             if turn >= HARNESS_TURN_LIMIT:
                 raise HarnessGameError(
                     f"game {game_id} reached {HARNESS_TURN_LIMIT} turns without ending")
-            t_turn0 = time.perf_counter()
             if mode == "royale":
                 depth = min(turn // 25, (W + 1) // 2)
                 hazards = [{"x": x, "y": y} for x in range(W) for y in range(H)
@@ -499,33 +499,29 @@ def simulate_game(mode: str, variant_spec: str, baseline_spec: str,
             else:
                 food = []
 
-            # payload per snake
             payloads = {s["id"]: build_payload(mode, game_id, turn, alive, food, hazards, s)
                         for s in alive}
             local_ids = [s["id"] for s in alive if role_of[s["id"]] in ("variant", "baseline")]
             opp_ids = [s["id"] for s in alive if role_of[s["id"]] == "opp"]
 
-            # issue async opponent requests and local worker calls in parallel
-            t_issue = time.perf_counter()
-            opp_futs = {sid: opp_ex.submit(_opp_task, opp_of[sid], payloads[sid], t_issue)
+            # turn open: fire both opponent requests and queue both local moves
+            t_open = time.perf_counter()
+            opp_futs = {sid: opp_ex.submit(_opp_task, opp_of[sid], payloads[sid], t_open)
                         for sid in opp_ids}
-            for sid in local_ids:
-                worker = w_variant if role_of[sid] == "variant" else w_baseline
-                worker.send(payloads[sid], mode)
+            local_futs = {sid: pool.submit(role_of[sid], payloads[sid], mode)
+                          for sid in local_ids}
 
-            # local moves (both workers compute in parallel)
+            # both local moves (computed by shared work-queue workers)
             local_dts = []
             local_moves: Dict[str, Optional[str]] = {}
             for sid in local_ids:
-                worker = w_variant if role_of[sid] == "variant" else w_baseline
-                mv, dt = worker.recv(LOCAL_WAIT_S)
+                mv, dt = local_futs[sid].result()
                 local_moves[sid] = mv
                 local_dts.append(dt)
-            local_turn = max(local_dts) if local_dts else 0.0
-            local_s += local_turn
+                local_s += dt
+            t_local_done = time.perf_counter()
 
             moves: Dict[str, str] = {}
-            opp_elapsed_max = 0.0
             for sid in local_ids:
                 mv = local_moves.get(sid)
                 if mv is None:
@@ -536,7 +532,6 @@ def simulate_game(mode: str, variant_spec: str, baseline_spec: str,
                 opp = opp_of[sid]
                 mv, dt, is_err, total_elapsed = opp_futs[sid].result()
                 opp_s += dt
-                opp_elapsed_max = max(opp_elapsed_max, total_elapsed)
                 err = bool(is_err) or mv is None or dt > PLAYER_DEADLINE_S
                 trigger = opp.record(err, mode, game_num)
                 if trigger:
@@ -547,8 +542,8 @@ def simulate_game(mode: str, variant_spec: str, baseline_spec: str,
                     body = next(s["body"] for s in alive if s["id"] == sid)
                     mv = default_move(body)
                 moves[sid] = mv
-
-            opp_exposed_s += max(0.0, opp_elapsed_max - local_turn)
+            t_resolved = time.perf_counter()
+            opp_exposed_s += max(0.0, t_resolved - t_local_done)
 
             board = {"width": W, "height": H, "food": food, "hazards": hazards}
             nb, all_s = simulate_turn(
@@ -560,19 +555,15 @@ def simulate_game(mode: str, variant_spec: str, baseline_spec: str,
             for s in all_s:
                 if s["eliminated"] and death_turn.get(s["id"]) is None:
                     death_turn[s["id"]] = turn
-            turn_wall = time.perf_counter() - t_turn0
-            overhead_s += max(0.0, turn_wall - max(local_turn, opp_elapsed_max))
+            turn_wall = time.perf_counter() - t_open
+            overhead_s += max(0.0, turn_wall - (t_resolved - t_open))
             turn += 1
             if both_locals_dead(snakes, role_of):
-                # Both variant and baseline are out: end now, remaining online
-                # snakes are scored as if they drew.
                 break
     finally:
-        if w_variant is not None:
-            w_variant.close()
-        if w_baseline is not None:
-            w_baseline.close()
         opp_ex.shutdown(wait=False)
+        if own_pool:
+            pool.shutdown()
 
     by_role = score_roles(role_of, death_turn)
     stats.turns = turn
@@ -593,7 +584,8 @@ def _pairs(opps: List[Opponent]) -> List[Tuple[Opponent, Opponent]]:
 
 def run_mode(mode: str, mode_opponents: List[Opponent], variant_spec: Any, baseline_spec: Any,
              target: str, saw_improvement: bool, max_games: int = MAX_GAMES,
-             rng: Optional[random.Random] = None) -> Dict[str, Any]:
+             rng: Optional[random.Random] = None,
+             local_pool: Optional[LocalMovePool] = None) -> Dict[str, Any]:
     """Run one mode until the ModeMonitor decides or opponents fall below 2."""
     rng = rng or random.Random()
     monitor = dec.ModeMonitor(target, saw_improvement=saw_improvement)
@@ -626,8 +618,12 @@ def run_mode(mode: str, mode_opponents: List[Opponent], variant_spec: Any, basel
         game_launched += 1
         gnum = game_launched
         seed = rng.randint(1, 2 ** 31 - 1)
-        fut = ex.submit(simulate_game, mode, variant_spec, baseline_spec, a, b, gnum, seed,
-                        drop_log)
+        if local_pool is None:
+            fut = ex.submit(simulate_game, mode, variant_spec, baseline_spec, a, b, gnum, seed,
+                            drop_log)
+        else:
+            fut = ex.submit(simulate_game, mode, variant_spec, baseline_spec, a, b, gnum, seed,
+                            drop_log, local_pool)
         inflight[fut] = gnum
         return True
 
@@ -704,22 +700,28 @@ def run_ab_test(target: str, modes: List[str], opponents: Dict[str, List[Opponen
     saw = False
     mode_results: List[Dict[str, Any]] = []
     verdict = None
-    for mode in modes:
-        res = run_mode(mode, opponents[mode], variant_spec, baseline_spec,
-                       target, saw, max_games=max_games, rng=random.Random(seed))
-        mode_results.append(res)
-        for name, trigger, gnum in res["drops"]:
-            print(f"[DROP] opponent={name} mode={mode} game={gnum} trigger={trigger}", flush=True)
-        print(f"[{mode}] {res['result']} — {res['reason']} "
-              f"(games={res['games']}, sum_d={res['sum_d']:+.1f})", flush=True)
-        if res["result"] == "REVERT":
-            verdict = "REVERT"
-            break
-        if res["result"] == "INCONCLUSIVE":
-            verdict = "INCONCLUSIVE"
-            break
-        if res["result"] == "KEEP":
-            saw = True
+    pool = LocalMovePool(variant_spec, baseline_spec, workers=os.cpu_count())
+    pool.warmup()
+    try:
+        for mode in modes:
+            res = run_mode(mode, opponents[mode], variant_spec, baseline_spec,
+                           target, saw, max_games=max_games, rng=random.Random(seed),
+                           local_pool=pool)
+            mode_results.append(res)
+            for name, trigger, gnum in res["drops"]:
+                print(f"[DROP] opponent={name} mode={mode} game={gnum} trigger={trigger}", flush=True)
+            print(f"[{mode}] {res['result']} — {res['reason']} "
+                  f"(games={res['games']}, sum_d={res['sum_d']:+.1f})", flush=True)
+            if res["result"] == "REVERT":
+                verdict = "REVERT"
+                break
+            if res["result"] == "INCONCLUSIVE":
+                verdict = "INCONCLUSIVE"
+                break
+            if res["result"] == "KEEP":
+                saw = True
+    finally:
+        pool.shutdown()
     if verdict is None:
         verdict = "KEEP" if (target == "IMPROVEMENT" and saw) else "PARITY"
     return {"verdict": verdict, "target": target, "modes": mode_results}
@@ -728,40 +730,68 @@ def run_ab_test(target: str, modes: List[str], opponents: Dict[str, List[Opponen
 def benchmark(modes: List[str], opponents: Dict[str, List[Opponent]], baseline_spec: Any,
               games_per_mode: int, seed: int = 1) -> Dict[str, Any]:
     out: Dict[str, Any] = {}
-    for mode in modes:
-        mode_opps = opponents[mode]
-        effective = MAX_CONCURRENT_GAMES
-        t0 = time.perf_counter()
-        res = run_benchmark_mode(mode, mode_opps, baseline_spec, games_per_mode, seed, effective)
-        wall = time.perf_counter() - t0
-        gpm = res["games"] / (wall / 60.0) if wall > 0 else 0.0
-        out[mode] = {
-            "games": res["games"],
-            "harness_errors": res["harness_errors"],
-            "wall_s": round(wall, 2),
-            "games_per_min": round(gpm, 2),
-            "turn_wall_s": round(res["wall_s"], 2),
-            "local_compute_s": round(res["local_s"], 2),
-            "local_compute_share": round(res["local_s"] / wall, 3) if wall else None,
-            "opponent_request_s": round(res["opp_s"], 2),
-            "opponent_exposed_s": round(res["opp_exposed_s"], 2),
-            "overhead_s": round(res["overhead_s"], 2),
-            "overhead_share": round(res["overhead_s"] / wall, 3) if wall else None,
-            "turns": res["turns"],
-            "avg_turns_per_game": round(res["turns"] / max(1, res["games"]), 1),
-            "avg_game_wall_s": round(wall / max(1, res["games"]), 2),
-            "avg_local_s_per_game": round(res["local_s"] / max(1, res["games"]), 3),
-            "avg_opp_s_per_game": round(res["opp_s"] / max(1, res["games"]), 3),
-            "concurrent_games": effective,
-            "est_300_games_min": round(300.0 / gpm, 1) if gpm else None,
-            "est_400_games_min": round(400.0 / gpm, 1) if gpm else None,
-            "est_800_games_min": round(800.0 / gpm, 1) if gpm else None,
-        }
+    pool = LocalMovePool(baseline_spec, baseline_spec, workers=os.cpu_count())
+    pool.warmup()
+    try:
+        for mode in modes:
+            mode_opps = opponents[mode]
+            effective = MAX_CONCURRENT_GAMES
+            pool.start_measure()
+            t0 = time.perf_counter()
+            res = run_benchmark_mode(mode, mode_opps, baseline_spec, games_per_mode, seed,
+                                     effective, local_pool=pool)
+            wall = time.perf_counter() - t0
+            empty_s = pool.stop_measure()
+            gpm = res["games"] / (wall / 60.0) if wall > 0 else 0.0
+            workers = pool.workers
+            capacity = workers * wall
+            busy = res["local_s"]
+            util = busy / capacity if capacity > 0 else 0.0
+            empty_idle_core = workers * empty_s
+            partial_idle_core = max(0.0, capacity - busy - empty_idle_core)
+            turns = res["turns"]
+            exposed = res["opp_exposed_s"]
+            failure = util < 0.90
+            reason = None
+            if failure:
+                idle_core = max(0.0, capacity - busy)
+                reason = (f"core_utilization {util:.1%} < 90%; idle_core_s={idle_core:.1f} "
+                          f"(empty_queue={empty_idle_core:.1f}s [games blocked on opponent "
+                          f"replies/deadlines, incl. 5 req/s/endpoint], "
+                          f"partial_queue={partial_idle_core:.1f}s)")
+            out[mode] = {
+                "games": res["games"],
+                "harness_errors": res["harness_errors"],
+                "wall_s": round(wall, 2),
+                "games_per_min": round(gpm, 2),
+                "turns": turns,
+                "avg_turns_per_game": round(turns / max(1, res["games"]), 1),
+                "avg_game_wall_s": round(wall / max(1, res["games"]), 2),
+                "concurrent_games": effective,
+                "workers": workers,
+                "busy_core_s": round(busy, 2),
+                "capacity_core_s": round(capacity, 2),
+                "core_utilization": round(util, 3),
+                "empty_queue_wall_s": round(empty_s, 2),
+                "empty_queue_idle_core_s": round(empty_idle_core, 2),
+                "partial_idle_core_s": round(partial_idle_core, 2),
+                "exposed_opponent_wait_s": round(exposed, 2),
+                "exposed_opponent_wait_per_turn_ms": round(1000.0 * exposed / max(1, turns), 1),
+                "opponent_request_s": round(res["opp_s"], 2),
+                "scheduler_failure": failure,
+                "scheduler_failure_reason": reason,
+                "est_300_games_min": round(300.0 / gpm, 1) if gpm else None,
+                "est_400_games_min": round(400.0 / gpm, 1) if gpm else None,
+                "est_800_games_min": round(800.0 / gpm, 1) if gpm else None,
+            }
+    finally:
+        pool.shutdown()
     return out
 
 
 def run_benchmark_mode(mode: str, mode_opponents: List[Opponent], baseline_spec: Any,
-                       games: int, seed: int, concurrency: int) -> Dict[str, Any]:
+                       games: int, seed: int, concurrency: int,
+                       local_pool: Optional[LocalMovePool] = None) -> Dict[str, Any]:
     rng = random.Random(seed)
     concurrency = max(1, concurrency)
     stats: List[GameStats] = []
@@ -785,7 +815,7 @@ def run_benchmark_mode(mode: str, mode_opponents: List[Opponent], baseline_spec:
         launched += 1
         game_num += 1
         fut = ex.submit(simulate_game, mode, baseline_spec, baseline_spec, a, b,
-                        game_num, rng.randint(1, 2 ** 31 - 1))
+                        game_num, rng.randint(1, 2 ** 31 - 1), None, local_pool)
         inflight[fut] = game_num
         return True
 

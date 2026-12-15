@@ -8,7 +8,7 @@ from ab_test import GameStats, Opponent
 
 
 class TestScheduler(unittest.TestCase):
-    def test_four_concurrent_games_no_author_rule(self):
+    def test_eight_concurrent_games_no_author_rule(self):
         opps = [Opponent(f"o{i}", f"O{i}", f"http://x{i}", "same-author") for i in range(4)]
         active = [0]
         max_active = [0]
@@ -27,9 +27,9 @@ class TestScheduler(unittest.TestCase):
             return gs
 
         with mock.patch.object(ab_test, "simulate_game", side_effect=fake):
-            res = ab_test.run_mode("standard", opps, None, None, "PARITY", False, max_games=12)
-        self.assertEqual(max_active[0], 4)
-        self.assertEqual(res["games"], 12)
+            res = ab_test.run_mode("standard", opps, None, None, "PARITY", False, max_games=16)
+        self.assertEqual(max_active[0], 8)
+        self.assertEqual(res["games"], 16)
 
     def test_revert_stops_run_early(self):
         opps = [Opponent("a", "A", "http://a", "authA"), Opponent("b", "B", "http://b", "authB")]

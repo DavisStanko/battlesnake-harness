@@ -46,9 +46,10 @@ class TestThroughput(unittest.TestCase):
         self.assertFalse(ab_test.both_locals_dead(
             alive_both_opps + [{"id": "baseline_baseline"}], role_of))
 
-    def test_concurrent_games_is_four(self):
-        self.assertEqual(ab_test.MAX_CONCURRENT_GAMES, 4)
+    def test_concurrent_games_is_eight(self):
+        self.assertEqual(ab_test.MAX_CONCURRENT_GAMES, 8)
         self.assertFalse(hasattr(ab_test, "author_concurrency_cap"))
+        self.assertFalse(hasattr(ab_test, "_LocalWorker"))
 
     def test_turn_limit_is_2000_and_not_scored(self):
         self.assertEqual(ab_test.HARNESS_TURN_LIMIT, 2000)
@@ -62,9 +63,10 @@ class TestThroughput(unittest.TestCase):
             res = ab_test.run_mode("standard", opps, None, None, "PARITY", False, max_games=3)
         self.assertEqual(res["games"], 0)
 
-    def test_local_worker_process_returns_valid_move(self):
-        w = ab_test._LocalWorker("example_snakes.baseline")
+    def test_local_move_pool_computes_moves(self):
+        pool = ab_test.LocalMovePool("example_snakes.baseline", "example_snakes.baseline", workers=2)
         try:
+            pool.warmup()
             snakes = [
                 {"id": "variant_a", "name": "variant", "health": 100,
                  "body": [{"x": 5, "y": 5}] * 3, "head": {"x": 5, "y": 5}, "length": 3},
@@ -72,12 +74,13 @@ class TestThroughput(unittest.TestCase):
                  "body": [{"x": 1, "y": 1}] * 3, "head": {"x": 1, "y": 1}, "length": 3},
             ]
             payload = ab_test.build_payload("standard", "g1", 0, snakes, [], [], snakes[0])
-            w.send(payload, "standard")
-            mv, dt = w.recv(10.0)
-            self.assertIn(mv, ("up", "down", "left", "right"))
-            self.assertGreaterEqual(dt, 0.0)
+            futs = [pool.submit("baseline", payload, "standard") for _ in range(2)]
+            for fut in futs:
+                mv, dt = fut.result()
+                self.assertIn(mv, ("up", "down", "left", "right"))
+                self.assertGreaterEqual(dt, 0.0)
         finally:
-            w.close()
+            pool.shutdown()
 
     def test_simulate_game_constrictor_with_local_mock_opponents(self):
         srv = ThreadingHTTPServer(("127.0.0.1", 0), _UpHandler)
@@ -87,8 +90,14 @@ class TestThroughput(unittest.TestCase):
             port = srv.server_address[1]
             oa = Opponent("oa", "OA", f"http://127.0.0.1:{port}", "AuthA")
             ob = Opponent("ob", "OB", f"http://127.0.0.1:{port}", "AuthB")
-            gs = ab_test.simulate_game("constrictor", "example_snakes.baseline",
-                                       "example_snakes.baseline", oa, ob, 1, 123)
+            pool = ab_test.LocalMovePool("example_snakes.baseline",
+                                         "example_snakes.baseline", workers=2)
+            try:
+                gs = ab_test.simulate_game("constrictor", "example_snakes.baseline",
+                                           "example_snakes.baseline", oa, ob, 1, 123,
+                                           local_pool=pool)
+            finally:
+                pool.shutdown()
             self.assertGreater(gs.turns, 0)
             self.assertLess(gs.turns, 2000)
             self.assertIn("variant", gs.points)
