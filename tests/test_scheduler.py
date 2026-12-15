@@ -25,7 +25,7 @@ class TestScheduler(unittest.TestCase):
         with mock.patch.object(ab_test, "simulate_game", side_effect=fake):
             res = ab_test.run_mode(
                 "standard", pool, None, None, "PARITY", False, max_games=5,
-                progress_cb=lambda mode, mon, el: calls.append((mode, mon.n)))
+                progress_cb=lambda mode, mon, el, gs=None: calls.append((mode, mon.n)))
         self.assertEqual([n for _, n in calls], [1, 2, 3, 4, 5])
         self.assertTrue(all(m == "standard" for m, _ in calls))
         self.assertEqual(res["games"], 5)

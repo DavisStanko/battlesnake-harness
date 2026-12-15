@@ -502,6 +502,8 @@ class DashboardReporter:
                 "sum_d": 0.0, "mean_d": 0.0, "sd_d": 0.0, "z": None}
             for m in modes
         }
+        self._var_sum = {m: 0.0 for m in modes}
+        self._base_sum = {m: 0.0 for m in modes}
         self.verdict = None
         self.running = True
         self._post()
@@ -516,6 +518,7 @@ class DashboardReporter:
             "started_at": self.start_time,
             "elapsed_seconds": round(time.time() - self.start_time, 1),
             "max_games": self.max_games,
+            "threads": MAX_CONCURRENT_GAMES,
             "modes": [dict(self.modes[m]) for m in self.order],
         }
 
@@ -530,15 +533,21 @@ class DashboardReporter:
         self.modes[mode]["status"] = "running"
         self._post()
 
-    def update_game(self, mode: str, monitor: Any, elapsed: float) -> None:
+    def update_game(self, mode: str, monitor: Any, elapsed: float,
+                    gs: Optional[GameStats] = None) -> None:
         m = self.modes[mode]
+        if gs is not None and getattr(gs, "points", None):
+            self._var_sum[mode] += float(gs.points.get("variant", 0.0))
+            self._base_sum[mode] += float(gs.points.get("baseline", 0.0))
         n = monitor.n
         if n > 0:
             z, ssdev = dec.sample_z(n, monitor.s, monitor.ss)
             mean = monitor.s / n
             sd = (ssdev / (n - 1)) ** 0.5 if n > 1 else 0.0
             m.update(games=n, sum_d=round(monitor.s, 4), mean_d=round(mean, 4),
-                     sd_d=round(sd, 4), z=round(z, 2), wall_seconds=round(elapsed, 2))
+                     sd_d=round(sd, 4), z=round(z, 2), wall_seconds=round(elapsed, 2),
+                     variant_points=round(self._var_sum[mode] / n, 2),
+                     baseline_points=round(self._base_sum[mode] / n, 2))
         self._post()
 
     def finish_mode(self, mode: str, res: Dict[str, Any], mode_wall: float) -> None:
@@ -622,7 +631,7 @@ def run_mode(mode: str, pool_snakes: List[PoolSnake], variant_spec: Any, baselin
                 res = monitor.update(gs.d)
                 if progress_cb is not None:
                     try:
-                        progress_cb(mode, monitor, time.perf_counter() - t_mode0)
+                        progress_cb(mode, monitor, time.perf_counter() - t_mode0, gs)
                     except Exception:
                         pass
                 if res is not None:
@@ -677,8 +686,8 @@ def run_ab_test(target: str, modes: List[str], pool_snakes: List[PoolSnake],
             reporter.start_mode(mode)
             t_mode0 = time.perf_counter()
 
-            def cb(_mode: str, monitor: Any, elapsed: float) -> None:
-                reporter.update_game(_mode, monitor, elapsed)
+            def cb(_mode: str, monitor: Any, elapsed: float, gs: Any = None) -> None:
+                reporter.update_game(_mode, monitor, elapsed, gs)
 
             res = run_mode(mode, pool_snakes, variant_spec, baseline_spec,
                            target, saw, max_games=max_games, rng=random.Random(seed),

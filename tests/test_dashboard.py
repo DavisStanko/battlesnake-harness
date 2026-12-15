@@ -189,6 +189,11 @@ class TestDashboard(unittest.TestCase):
                     data = json.loads(resp.read().decode())
                 self.assertEqual(data["header_status"], "RUNNING")
                 self.assertEqual([m["mode"] for m in data["modes"]], dash.MODES)
+                with urllib.request.urlopen(
+                        urllib.request.Request(f"http://127.0.0.1:{port}/favicon.svg"),
+                        timeout=2) as resp:
+                    self.assertEqual(resp.status, 200)
+                    self.assertIn("svg", resp.read().decode())
                 self.assertTrue(client.record_mode("constrictor", 5, 4.0))
                 time.sleep(0.05)
                 self.assertTrue(timings_path.is_file())
