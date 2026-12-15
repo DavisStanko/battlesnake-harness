@@ -10,7 +10,7 @@ Statistically rigorous A/B testing harness and in-process simulation engine for 
 
 ## Overview
 
-- **One stage, three modes.** Every game has four snakes: the variant, the baseline, and two strong external snakes. The modes are Constrictor, Royale and Standard. There is no duel and no separate pool stage.
+- **One stage, three modes.** Every game has four snakes: the variant, the baseline, and two local pool snakes. The modes are Constrictor, Royale and Standard. There is no duel and no separate pool stage.
 - **One number per game.** `d = variant points - baseline points` in the same game. The variant and the baseline always face the same opponents on the same board.
 - **Stated error rates.** For a variant that is identical to the baseline, a run gives a false IMPROVEMENT at most 2.5% of the time and a false REVERT at most 2.5% of the time. See [Goals and guarantees](#goals-and-guarantees).
 - **Sequential testing with a moving boundary.** Results are checked after every game from game 30. The evidence bar starts very high and falls smoothly to one final threshold at game 800. See [Statistics](#statistics).
@@ -143,7 +143,7 @@ Rules of thumb:
 
 ### Compute cost
 
-A null variant plays about 2,290 of the 2,400 games (IMPROVEMENT target; about 2,250 for PARITY). The wall-clock time depends on two numbers you must measure: the time per move of your own snakes (the variant and the baseline run locally) and the number of turns per game. The opponents are called asynchronously, so their latency is hidden as long as enough games run at the same time to keep the cores busy.
+A null variant plays about 2,290 of the 2,400 games (IMPROVEMENT target; about 2,250 for PARITY). The wall-clock time depends on two numbers you must measure: the time per move of your own snakes (the variant and the baseline run locally) and the number of turns per game. Pool snakes are local lightweight implementations whose compute is negligible next to the local minimax compute.
 
 ```
 wall-clock  ~  games x turns per game x 2 local snakes x time per move / cores
@@ -158,7 +158,7 @@ Table for a null run, 200 turns per game, 8 cores (replace with measured numbers
 | 250 ms | 7.9 h | 3.9 h |
 | 500 ms (worst case) | 15.9 h | 7.8 h |
 
-If the opponents answer more slowly than your snakes, a turn takes as long as the slowest opponent. Run more games at the same time, so the cores stay busy while the games wait. Do not run more threads than cores. A starved local snake times out and is weaker than in a real game.
+Local moves run on a shared work queue consumed by one worker process per core; up to 8 games run in flight.
 
 What halving `MAX_GAMES` costs (one mode changes, the other two do not; constants calibrated and verified for each row; model estimates):
 
@@ -192,12 +192,11 @@ A KEEP is not "97.5% sure it is better". The 2.5% applies to variants that do no
 - **Four snakes per game:** the variant, the baseline, and two external strong snakes.
 - **Same game for both.** The variant and the baseline play on the same board against the same opponents. This removes opponent drift and board luck from `d`.
 - **Seats.** Randomize or balance the starting slots of all four snakes. The pilot checks for seat bias.
-- **Opponent set.** Keep a fixed list per mode in `opponents.json`: at least 2 external snakes per mode (6 is the target). The harness fails loudly at startup if `opponents.json` is missing or any mode lists fewer than 2 opponents. The same snake may appear in more than one mode. Rotate the pairs evenly within a mode. Record names and versions. Do not change a list in the middle of a run.
+- **Opponent set.** The two opponents each game are local pool snakes from `pool_snakes.json` (the existing local snake-zoo pool implementations). The harness fails loudly if the pool config is missing or has fewer than 2 usable pool snakes. Rotate the pairs evenly within each mode. Do not change the pool in the middle of a run.
 - **Randomization.** Pick the opponent pair by balanced rotation (every pair equally often, order shuffled inside each cycle) and randomize all four seats. The constants were calibrated with independent random pair draws. A simulation with six opponents spread over the selection band gave the same error rates (2.0% and 2.0% with random pairs, 2.0% and 2.2% with balanced rotation) and the same power (a gain of about +0.16 points: KEEP 86% with both). Either is valid. Do not use a repeating order that can line up with something else, such as the time of day or the variant's seat.
-- **Opponent strength.** Choose snakes that are somewhat better than the baseline, not far better. The baseline should finish ahead of each chosen snake about 25% to 45% of the time (30% to 40% on average over a mode's list), and it should average about 0.9 to 1.3 points in the four-snake game. Snakes closer to the baseline's level give more signal per game. Very strong opponents cost up to 2 times the games, because the variant and baseline rarely beat them. Snakes that the baseline beats more than half of the time add little.
+- **Pool snakes.** Pool snakes are local, lightweight implementations (bombastic-bob, famished-frank, amphibious-arthur, constant-carter) whose move computation is negligible next to local minimax compute; the harness reports pool compute share in the benchmark. Remote opponent endpoints are not supported.
 - **Timeouts and errors.** Web snakes may time out or error exactly as they do in real games. The game goes on with the engine's default behaviour. Never drop, replay or exclude a game because of this. Log the counts per snake as a diagnostic.
-- **Local compute and concurrency.** Baseline and variant moves go onto a shared local move queue consumed by one worker process per core (each move computed with its full budget). Up to 8 games run concurrently: at turn open a game fires both opponent move requests and queues both local moves, and resolves the turn when both local moves are done and both opponent replies have arrived or their 500 ms deadlines pass. A missed deadline or opponent error makes that snake move straight, counts as a timeout for the health alarm, and the turn proceeds (never waits past the deadline, never replays). Per-endpoint cap is 5 move requests per second.
-- **Opponent health alarm (per run).** Within one run (no state between runs), drop an opponent for the rest of the run when timeouts/HTTP errors exceed 2% over its rolling last 1,000 move requests (minimum 500 requests before the trigger can fire) or after 5 consecutive timeouts/errors. Log the drop with opponent, trigger, and game number. If a drop leaves a mode with fewer than 2 opponents, that mode aborts as INCONCLUSIVE.
+- **Local compute and concurrency.** Baseline and variant moves go onto a shared local move queue consumed by one worker process per core (each move computed with its full budget). Up to 8 games run in flight: at turn open a game fires both pool move requests and queues both local moves, and resolves the turn when both local moves are done and both pool replies have arrived. Resolving a turn immediately opens that game's next turn. There are no opponent deadlines, per-endpoint rate caps, or health alarms.
 - **Harness failures.** A game that the harness itself failed to run (a crash, not a snake error) is not a result. Run it again with a new seed. This is allowed only when the failure does not depend on how the variant or baseline played. A game that reaches 2,000 turns aborts as a harness error and is reported, not scored as a tie.
 - **Placement points.** 3/2/1/0 for 1st to 4th. Ties share the average of the places they cover: a two-way tie for first gives 2.5 each, a three-way tie for first gives 2.0 each, a two-way tie for second gives 1.5 each. See `placement_points` in `ab_decision.py`.
 
@@ -394,36 +393,28 @@ The harness runs your snakes directly inside parallel worker processes, avoiding
 
 ```bash
 # All three modes (Constrictor 4P, Royale 4P, Standard 4P)
-python ab_test.py --desc "Full regression suite" --target PARITY --modes all --opponents opponents.json --skip-smoke
+python ab_test.py --desc "Full regression suite" --target PARITY --modes all --pool pool_snakes.json
 
 # Improvement candidate, one mode
-python ab_test.py --desc "Starter variant improvement test" --target IMPROVEMENT --modes standard --opponents opponents.json --skip-smoke
+python ab_test.py --desc "Starter variant improvement test" --target IMPROVEMENT --modes standard --pool pool_snakes.json
 ```
 
 `--skip-smoke` skips the pre-flight binary smoke test.
 
 Running a subset of modes (`--modes`) uses fewer tests, so the error rate is lower than the limit. The constants stay valid.
 
-## Opponent snakes
+## Local pool snakes
 
-The two opponents in each game come from `opponents.json` (local only — never commit it). The file has one list per mode, with at least 2 snakes in each list (6 is the target):
+The two opponents in each game are local pool snakes from `pool_snakes.json` (the existing local snake-zoo implementations). The harness uses the lightweight pool snakes whose move computation is negligible next to local minimax compute:
 
 ```json
-{
-  "constrictor": [
-    { "slug": "snake-a", "name": "Snake A", "url": "https://example.com/snake-a", "author": "one" },
-    { "slug": "snake-b", "url": "http://localhost:8002/snake-b" }
-  ],
-  "royale":   [ ],
-  "standard": [ ]
-}
+[
+  { "slug": "bombastic-bob", "url": "http://localhost:33405/bombastic-bob" },
+  { "slug": "famished-frank", "url": "http://localhost:42177/famished-frank" }
+]
 ```
 
-Each entry needs `slug` and `url` (the base info URL; `/move` is appended). `name` and `author` are optional records.
-
-Users supply their own opponent list. Self-host where possible; only use documented public endpoints; do not publish your list. The harness sends a browser `User-Agent` on every opponent request, caps each endpoint at 5 move requests per second, runs up to 8 concurrent games with a shared local-move work queue (one worker process per core), and issues opponent requests async in parallel with local baseline/variant compute.
-
-Non-Python snakes are called through the `zoo_adapter.py` HTTP shim.
+There is no remote opponent support: no external URLs, no health alarm, no per-endpoint rate caps, and no opponent deadlines. Pool move requests are fired async at turn open in parallel with the shared local-move work queue. The benchmark reports pool compute share.
 
 ## Web Dashboard & Blended Multi-Mode ETA
 

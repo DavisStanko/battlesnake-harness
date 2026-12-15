@@ -5,34 +5,29 @@
 """
 ab_test.py — Single-stage 4-snake A/B harness (see claude/README.md).
 
-Every game: variant + baseline + 2 external opponents (from opponents.json),
-all four seats randomized, candidate pairs balanced in shuffled cycles.
-Per-game statistic d = placement points(variant) - placement points(baseline).
+Every game: variant + baseline + 2 local pool snakes, all four seats randomized,
+pool pairs balanced in shuffled cycles. Per-game statistic
+d = placement points(variant) - placement points(baseline).
 Decision: sequential moving-boundary test implemented in claude/ab_decision.py.
 
 Execution model:
-  * Local strategies run in separate processes, one process per local snake per
-    game (variant and baseline compute in parallel; no global lock).
-  * Opponent move requests are issued async, in parallel with local compute.
-    A turn advances when both local moves are done and every opponent reply has
-    arrived or the 500 ms deadline passes. A missed deadline or opponent error
-    makes that snake move straight, counts as a timeout for the health alarm,
-    and the turn proceeds (never waits past the deadline, never replays).
-  * Concurrency: up to 3 concurrent games, bounded by available cores at 2 cores
-    per game and at most 1 concurrent game per opponent author.
+  * Pool snakes are the existing local pool implementations (local snake-zoo
+    containers configured in pool_snakes.json). There is no remote opponent
+    support, no health alarm, no per-endpoint rate cap and no opponent deadline.
+  * Local moves (variant and baseline) go onto a shared work queue consumed by
+    one worker process per core; each move is computed with its full budget.
+  * Up to 8 games run in flight: at turn open a game fires both pool requests
+    and queues both local moves; the turn resolves when both local moves are
+    done and both pool replies have arrived. Resolving a turn immediately opens
+    that game's next turn.
   * Games end when snakes die. A game that reaches 2,000 turns aborts as a
-    harness error and is reported (never scored as a tie).
-
-Opponent health alarm (per run only): drop an opponent for the rest of the run
-when timeouts/HTTP errors exceed 2% over its rolling last 1,000 move requests
-(minimum 500 requests before the trigger can fire) or after 5 consecutive
-timeouts/errors. A drop is logged with opponent, trigger and game number. If a
-drop leaves a mode under 2 opponents, that mode aborts INCONCLUSIVE.
+    harness error and is reported (never scored as a tie). If both variant and
+    baseline are eliminated, the game ends immediately and remaining pool snakes
+    are scored as tied survivors.
 """
 from __future__ import annotations
 
 import argparse
-import collections
 import concurrent.futures as cf
 import importlib
 import importlib.util
@@ -43,7 +38,6 @@ import random
 import sys
 import threading
 import time
-import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -65,16 +59,19 @@ MIN_GAMES: int = dec.MIN_GAMES
 W = H = 11
 HARNESS_TURN_LIMIT = 2000
 LOCAL_WAIT_S = 5.0
-PLAYER_DEADLINE_S = 0.5
-TIMEOUT_S = 0.5
 MOVE_TIMEOUT_MS = 500
-RATE_PER_S = 5.0
 MAX_CONCURRENT_GAMES = 8
-HTTP_TIMEOUT_S = 10.0
 
 UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
       "Chrome/120.0 Safari/537.36")
 HEADERS = {"Content-Type": "application/json", "User-Agent": UA, "Accept": "application/json"}
+
+DEFAULT_POOL_PATH = str(HARNESS_DIR / "pool_snakes.json")
+# Lightweight local pool implementations (negligible move computation, <2 ms).
+# Heavy pool snakes (devious-devin / hovering-hobbs / improbable-irene) take
+# ~50-400 ms per move and are excluded so pool compute stays negligible.
+LIGHTWEIGHT_POOL_SLUGS = ["bombastic-bob", "famished-frank",
+                          "amphibious-arthur", "constant-carter"]
 
 if (HARNESS_DIR.parent / "strategies").exists():
     DEFAULT_BASELINE_MODULE = "strategies.strategy_baseline"
@@ -221,138 +218,57 @@ def default_move(body: Any) -> str:
     return "up"
 
 
-# --------------------------------------------------------------------------- opponents
-class Opponent:
-    """One remote opponent endpoint with rate limiting and per-run health state."""
+# --------------------------------------------------------------------------- local pool snakes
+class PoolSnake:
+    """One local pool snake endpoint (snake-zoo container)."""
 
-    def __init__(self, slug: str, name: str, url: str, author: Optional[str] = None):
+    def __init__(self, slug: str, name: str, url: str):
         self.slug = slug
         self.name = name or slug
-        self.base_url = url.rstrip("/")
-        self.move_url = self.base_url + "/move"
-        self.author = author or self.name
-        self.window: collections.deque = collections.deque(maxlen=1000)
-        self.total_requests = 0
-        self.consecutive_errors = 0
-        self.dropped = False
-        self.drop_trigger: Optional[str] = None
-        self._health_lock = threading.Lock()
-        self._rate_lock = threading.Lock()
-        self._last_req = 0.0
+        base = url.rstrip("/")
+        self.move_url = base if base.endswith("/move") else base + "/move"
 
-    def rate_acquire(self) -> None:
-        with self._rate_lock:
-            now = time.perf_counter()
-            wait = self._last_req + 1.0 / RATE_PER_S - now
-            if wait > 0:
-                time.sleep(wait)
-                now = time.perf_counter()
-            self._last_req = now
-
-    def record(self, error: bool, mode: str, game_number: int) -> Optional[str]:
-        with self._health_lock:
-            self.total_requests += 1
-            self.window.append(1 if error else 0)
-            self.consecutive_errors = self.consecutive_errors + 1 if error else 0
-            if self.dropped:
-                return None
-            trigger = None
-            if self.total_requests >= 500 and len(self.window) >= 500:
-                rate = sum(self.window) / len(self.window)
-                if rate > 0.02:
-                    trigger = (f"rolling error rate {rate:.2%} over last "
-                               f"{len(self.window)} requests")
-            if self.consecutive_errors >= 5:
-                trigger = "5 consecutive timeouts/errors"
-            if trigger:
-                self.dropped = True
-                self.drop_trigger = trigger
-            return trigger
+    def request_move(self, payload: Dict[str, Any]) -> Tuple[Optional[str], float]:
+        req = urllib.request.Request(self.move_url, data=json.dumps(payload).encode(),
+                                     headers=HEADERS)
+        t0 = time.perf_counter()
+        try:
+            with urllib.request.urlopen(req) as resp:
+                body = resp.read().decode("utf-8", "replace")
+            dt = time.perf_counter() - t0
+            try:
+                mv = json.loads(body).get("move")
+            except Exception:
+                return None, dt
+            if mv not in ("up", "down", "left", "right"):
+                return None, dt
+            return mv, dt
+        except Exception:
+            return None, time.perf_counter() - t0
 
 
-def load_opponents(path: str) -> Dict[str, List[Opponent]]:
-    p = Path(path)
+def load_pool(path: Optional[str] = None) -> List[PoolSnake]:
+    """Load the local pool snakes from pool_snakes.json; fail loudly if missing."""
+    p = Path(path or DEFAULT_POOL_PATH)
     if not p.is_file():
-        raise SystemExit(f"ERROR: opponents file not found: {path}")
+        raise SystemExit(f"ERROR: local pool config not found: {p}")
     try:
         data = json.loads(p.read_text())
     except Exception as exc:
-        raise SystemExit(f"ERROR: could not parse opponents file {path}: {exc}")
-    if not isinstance(data, dict):
-        raise SystemExit(f"ERROR: opponents file {path} must be a JSON object keyed by mode")
-    shared: Dict[str, Opponent] = {}
-    by_mode: Dict[str, List[Opponent]] = {}
-    for mode in MODES:
-        entries = data.get(mode)
-        if not isinstance(entries, list) or len(entries) < 2:
+        raise SystemExit(f"ERROR: could not parse pool config {p}: {exc}")
+    if not isinstance(data, list):
+        raise SystemExit(f"ERROR: pool config {p} must be a JSON list of {{slug, url}}")
+    by_slug = {e.get("slug"): e for e in data if isinstance(e, dict)}
+    pool: List[PoolSnake] = []
+    for slug in LIGHTWEIGHT_POOL_SLUGS:
+        e = by_slug.get(slug)
+        if not e or not e.get("url"):
             raise SystemExit(
-                f"ERROR: opponents file {path} must list at least 2 opponents for mode '{mode}'"
-            )
-        opps: List[Opponent] = []
-        for e in entries:
-            if not isinstance(e, dict):
-                raise SystemExit(f"ERROR: invalid opponent entry in mode '{mode}'")
-            url = e.get("url")
-            slug = e.get("slug") or e.get("name")
-            if not url or not slug:
-                raise SystemExit(f"ERROR: opponent entry in mode '{mode}' needs 'slug' and 'url'")
-            key = str(slug)
-            if key in shared:
-                opps.append(shared[key])
-                continue
-            opp = Opponent(key, e.get("name") or key, url, e.get("author"))
-            shared[key] = opp
-            opps.append(opp)
-        by_mode[mode] = opps
-    for mode in MODES:
-        seen = set()
-        uniq = []
-        for o in by_mode[mode]:
-            if id(o) not in seen:
-                seen.add(id(o))
-                uniq.append(o)
-        if len(uniq) < 2:
-            raise SystemExit(
-                f"ERROR: opponents file {path} must have at least 2 distinct opponents "
-                f"for mode '{mode}'"
-            )
-        by_mode[mode] = uniq
-    return by_mode
-
-
-def request_move(opp: Opponent, payload: Dict[str, Any]) -> Tuple[Optional[str], float, bool]:
-    """POST /move. Returns (move or None, elapsed_s, is_error)."""
-    opp.rate_acquire()
-    data = json.dumps(payload).encode()
-    req = urllib.request.Request(opp.move_url, data=data, headers=HEADERS)
-    t0 = time.perf_counter()
-    try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT_S) as resp:
-            body = resp.read().decode("utf-8", "replace")
-        dt = time.perf_counter() - t0
-        try:
-            mv = json.loads(body).get("move")
-        except Exception:
-            return None, dt, True
-        if mv not in ("up", "down", "left", "right"):
-            return None, dt, True
-        return mv, dt, False
-    except Exception:
-        return None, time.perf_counter() - t0, True
-
-
-def _opp_task(opp: Opponent, payload: Dict[str, Any], t_issue: float):
-    mv, dt, err = request_move(opp, payload)
-    return mv, dt, err, time.perf_counter() - t_issue
-
-
-def check_opponent_info(opp: Opponent) -> bool:
-    req = urllib.request.Request(opp.base_url, headers=HEADERS)
-    try:
-        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_S) as r:
-            return 200 <= r.status < 300
-    except Exception:
-        return False
+                f"ERROR: local pool config {p} is missing lightweight pool snake '{slug}'")
+        pool.append(PoolSnake(slug, e.get("name") or slug, e["url"]))
+    if len(pool) < 2:
+        raise SystemExit(f"ERROR: at least 2 local pool snakes are required (found {len(pool)})")
+    return pool
 
 
 # --------------------------------------------------------------------------- game state
@@ -409,12 +325,11 @@ class GameStats:
     turns: int = 0
     wall_s: float = 0.0
     local_s: float = 0.0
-    opp_s: float = 0.0
-    opp_exposed_s: float = 0.0
+    pool_s: float = 0.0
+    exposed_pool_s: float = 0.0
     overhead_s: float = 0.0
     d: float = 0.0
     points: Dict[str, float] = field(default_factory=dict)
-    drops: List[Tuple[str, str, int]] = field(default_factory=list)
 
 
 def both_locals_dead(alive_snakes: List[Dict[str, Any]], role_of: Dict[str, str]) -> bool:
@@ -445,21 +360,20 @@ def score_roles(role_of: Dict[str, str], death_turn: Dict[str, Optional[int]]) -
 
 
 def simulate_game(mode: str, variant_spec: str, baseline_spec: str,
-                  opp_a: Opponent, opp_b: Opponent, game_num: int, seed: int,
-                  drop_sink: Optional[List] = None,
+                  pool_a: PoolSnake, pool_b: PoolSnake, game_num: int, seed: int,
                   local_pool: Optional[LocalMovePool] = None) -> GameStats:
     rng = random.Random(seed)
     roles = [("variant", "variant"), ("baseline", "baseline"),
-             ("opp", opp_a.slug), ("opp", opp_b.slug)]
+             ("pool", pool_a.slug), ("pool", pool_b.slug)]
     rng.shuffle(roles)
     spawns = spawn_positions(game_num)
     snakes: List[Dict[str, Any]] = []
     role_of: Dict[str, str] = {}
-    opp_of: Dict[str, Optional[Opponent]] = {}
+    pool_of: Dict[str, Optional[PoolSnake]] = {}
     for (role, name), pos in zip(roles, spawns):
-        sid = f"{role}_{name}" if role != "opp" else f"opp_{name}"
+        sid = f"{role}_{name}" if role != "pool" else f"pool_{name}"
         role_of[sid] = role
-        opp_of[sid] = (opp_a if name == opp_a.slug else opp_b) if role == "opp" else None
+        pool_of[sid] = (pool_a if name == pool_a.slug else pool_b) if role == "pool" else None
         snakes.append({"id": sid, "name": name, "health": 100,
                        "body": [{"x": pos[0], "y": pos[1]}] * 3,
                        "head": {"x": pos[0], "y": pos[1]}, "length": 3})
@@ -469,13 +383,14 @@ def simulate_game(mode: str, variant_spec: str, baseline_spec: str,
     turn = 0
     stats = GameStats()
     local_s = 0.0
-    opp_s = 0.0
-    opp_exposed_s = 0.0
+    pool_s = 0.0
+    exposed_pool_s = 0.0
     overhead_s = 0.0
     t_game0 = time.perf_counter()
     own_pool = local_pool is None
-    pool = local_pool if local_pool is not None else LocalMovePool(variant_spec, baseline_spec, workers=2)
-    opp_ex = cf.ThreadPoolExecutor(max_workers=2)
+    move_pool = local_pool if local_pool is not None else LocalMovePool(
+        variant_spec, baseline_spec, workers=2)
+    pool_ex = cf.ThreadPoolExecutor(max_workers=2)
     try:
         while True:
             alive = list(snakes)
@@ -502,16 +417,15 @@ def simulate_game(mode: str, variant_spec: str, baseline_spec: str,
             payloads = {s["id"]: build_payload(mode, game_id, turn, alive, food, hazards, s)
                         for s in alive}
             local_ids = [s["id"] for s in alive if role_of[s["id"]] in ("variant", "baseline")]
-            opp_ids = [s["id"] for s in alive if role_of[s["id"]] == "opp"]
+            pool_ids = [s["id"] for s in alive if role_of[s["id"]] == "pool"]
 
-            # turn open: fire both opponent requests and queue both local moves
+            # turn open: fire both pool requests and queue both local moves
             t_open = time.perf_counter()
-            opp_futs = {sid: opp_ex.submit(_opp_task, opp_of[sid], payloads[sid], t_open)
-                        for sid in opp_ids}
-            local_futs = {sid: pool.submit(role_of[sid], payloads[sid], mode)
+            pool_futs = {sid: pool_ex.submit(pool_of[sid].request_move, payloads[sid])
+                         for sid in pool_ids}
+            local_futs = {sid: move_pool.submit(role_of[sid], payloads[sid], mode)
                           for sid in local_ids}
 
-            # both local moves (computed by shared work-queue workers)
             local_dts = []
             local_moves: Dict[str, Optional[str]] = {}
             for sid in local_ids:
@@ -528,22 +442,15 @@ def simulate_game(mode: str, variant_spec: str, baseline_spec: str,
                     body = next(s["body"] for s in alive if s["id"] == sid)
                     mv = default_move(body)
                 moves[sid] = mv
-            for sid in opp_ids:
-                opp = opp_of[sid]
-                mv, dt, is_err, total_elapsed = opp_futs[sid].result()
-                opp_s += dt
-                err = bool(is_err) or mv is None or dt > PLAYER_DEADLINE_S
-                trigger = opp.record(err, mode, game_num)
-                if trigger:
-                    stats.drops.append((opp.name, trigger, game_num))
-                    if drop_sink is not None:
-                        drop_sink.append((opp.name, trigger, game_num))
+            for sid in pool_ids:
+                mv, dt = pool_futs[sid].result()
+                pool_s += dt
                 if mv is None:
                     body = next(s["body"] for s in alive if s["id"] == sid)
                     mv = default_move(body)
                 moves[sid] = mv
             t_resolved = time.perf_counter()
-            opp_exposed_s += max(0.0, t_resolved - t_local_done)
+            exposed_pool_s += max(0.0, t_resolved - t_local_done)
 
             board = {"width": W, "height": H, "food": food, "hazards": hazards}
             nb, all_s = simulate_turn(
@@ -561,16 +468,16 @@ def simulate_game(mode: str, variant_spec: str, baseline_spec: str,
             if both_locals_dead(snakes, role_of):
                 break
     finally:
-        opp_ex.shutdown(wait=False)
+        pool_ex.shutdown(wait=False)
         if own_pool:
-            pool.shutdown()
+            move_pool.shutdown()
 
     by_role = score_roles(role_of, death_turn)
     stats.turns = turn
     stats.wall_s = time.perf_counter() - t_game0
     stats.local_s = local_s
-    stats.opp_s = opp_s
-    stats.opp_exposed_s = opp_exposed_s
+    stats.pool_s = pool_s
+    stats.exposed_pool_s = exposed_pool_s
     stats.overhead_s = overhead_s
     stats.points = by_role
     stats.d = by_role["variant"] - by_role["baseline"]
@@ -578,38 +485,29 @@ def simulate_game(mode: str, variant_spec: str, baseline_spec: str,
 
 
 # --------------------------------------------------------------------------- scheduling
-def _pairs(opps: List[Opponent]) -> List[Tuple[Opponent, Opponent]]:
-    return [(opps[i], opps[j]) for i in range(len(opps)) for j in range(i + 1, len(opps))]
+def _pairs(items: List[Any]) -> List[Tuple[Any, Any]]:
+    return [(items[i], items[j]) for i in range(len(items)) for j in range(i + 1, len(items))]
 
 
-def run_mode(mode: str, mode_opponents: List[Opponent], variant_spec: Any, baseline_spec: Any,
+def run_mode(mode: str, pool_snakes: List[PoolSnake], variant_spec: Any, baseline_spec: Any,
              target: str, saw_improvement: bool, max_games: int = MAX_GAMES,
              rng: Optional[random.Random] = None,
              local_pool: Optional[LocalMovePool] = None) -> Dict[str, Any]:
-    """Run one mode until the ModeMonitor decides or opponents fall below 2."""
     rng = rng or random.Random()
     monitor = dec.ModeMonitor(target, saw_improvement=saw_improvement)
-    drop_log: List[Tuple[str, str, int]] = []
     inflight: Dict[Any, int] = {}
     results_buffer: Dict[int, Optional[GameStats]] = {}
-    cycle_pairs: List[Tuple[Opponent, Opponent]] = []
+    cycle_pairs: List[Tuple[PoolSnake, PoolSnake]] = []
     game_launched = 0
     next_eval = 1
     monitor_result: Optional[Tuple[str, str]] = None
     evaluated: List[GameStats] = []
     conc = MAX_CONCURRENT_GAMES
 
-    def available() -> List[Opponent]:
-        return [o for o in mode_opponents if not o.dropped]
-
     def launch_one(ex: cf.ThreadPoolExecutor) -> bool:
         nonlocal game_launched
-        avail = available()
-        if len(avail) < 2:
-            return False
-        cycle_pairs[:] = [pr for pr in cycle_pairs if not (pr[0].dropped or pr[1].dropped)]
         if not cycle_pairs:
-            pairs = _pairs(avail)
+            pairs = _pairs(pool_snakes)
             rng.shuffle(pairs)
             cycle_pairs.extend(pairs)
         if not cycle_pairs:
@@ -619,11 +517,10 @@ def run_mode(mode: str, mode_opponents: List[Opponent], variant_spec: Any, basel
         gnum = game_launched
         seed = rng.randint(1, 2 ** 31 - 1)
         if local_pool is None:
-            fut = ex.submit(simulate_game, mode, variant_spec, baseline_spec, a, b, gnum, seed,
-                            drop_log)
+            fut = ex.submit(simulate_game, mode, variant_spec, baseline_spec, a, b, gnum, seed)
         else:
             fut = ex.submit(simulate_game, mode, variant_spec, baseline_spec, a, b, gnum, seed,
-                            drop_log, local_pool)
+                            local_pool)
         inflight[fut] = gnum
         return True
 
@@ -654,8 +551,6 @@ def run_mode(mode: str, mode_opponents: List[Opponent], variant_spec: Any, basel
                     break
             if monitor_result is not None:
                 break
-            if len(available()) < 2:
-                break
             while len(inflight) < conc and game_launched < max_games:
                 if not launch_one(ex):
                     break
@@ -667,11 +562,8 @@ def run_mode(mode: str, mode_opponents: List[Opponent], variant_spec: Any, basel
         for fut in list(inflight):
             finish(fut)
 
-    inconclusive = monitor_result is None and len(available()) < 2
     if monitor_result is not None:
         result, reason = monitor_result
-    elif inconclusive:
-        result, reason = "INCONCLUSIVE", "fewer than 2 opponents remaining after health drops"
     else:
         result, reason = "PARITY", f"no crossing in {monitor.n} games"
     return {
@@ -684,16 +576,13 @@ def run_mode(mode: str, mode_opponents: List[Opponent], variant_spec: Any, basel
         "turns": sum(g.turns for g in evaluated),
         "wall_s": sum(g.wall_s for g in evaluated),
         "local_s": sum(g.local_s for g in evaluated),
-        "opp_s": sum(g.opp_s for g in evaluated),
-        "opp_exposed_s": sum(g.opp_exposed_s for g in evaluated),
-        "overhead_s": sum(g.overhead_s for g in evaluated),
-        "drops": drop_log,
-        "inconclusive": inconclusive,
+        "pool_s": sum(g.pool_s for g in evaluated),
+        "exposed_pool_s": sum(g.exposed_pool_s for g in evaluated),
         "evaluated": evaluated,
     }
 
 
-def run_ab_test(target: str, modes: List[str], opponents: Dict[str, List[Opponent]],
+def run_ab_test(target: str, modes: List[str], pool_snakes: List[PoolSnake],
                 variant_spec: Any, baseline_spec: Any, max_games: int = MAX_GAMES,
                 seed: int = 1) -> Dict[str, Any]:
     target = target.upper()
@@ -704,19 +593,14 @@ def run_ab_test(target: str, modes: List[str], opponents: Dict[str, List[Opponen
     pool.warmup()
     try:
         for mode in modes:
-            res = run_mode(mode, opponents[mode], variant_spec, baseline_spec,
+            res = run_mode(mode, pool_snakes, variant_spec, baseline_spec,
                            target, saw, max_games=max_games, rng=random.Random(seed),
                            local_pool=pool)
             mode_results.append(res)
-            for name, trigger, gnum in res["drops"]:
-                print(f"[DROP] opponent={name} mode={mode} game={gnum} trigger={trigger}", flush=True)
             print(f"[{mode}] {res['result']} — {res['reason']} "
                   f"(games={res['games']}, sum_d={res['sum_d']:+.1f})", flush=True)
             if res["result"] == "REVERT":
                 verdict = "REVERT"
-                break
-            if res["result"] == "INCONCLUSIVE":
-                verdict = "INCONCLUSIVE"
                 break
             if res["result"] == "KEEP":
                 saw = True
@@ -727,18 +611,17 @@ def run_ab_test(target: str, modes: List[str], opponents: Dict[str, List[Opponen
     return {"verdict": verdict, "target": target, "modes": mode_results}
 
 
-def benchmark(modes: List[str], opponents: Dict[str, List[Opponent]], baseline_spec: Any,
+def benchmark(modes: List[str], pool_snakes: List[PoolSnake], baseline_spec: Any,
               games_per_mode: int, seed: int = 1) -> Dict[str, Any]:
     out: Dict[str, Any] = {}
     pool = LocalMovePool(baseline_spec, baseline_spec, workers=os.cpu_count())
     pool.warmup()
     try:
         for mode in modes:
-            mode_opps = opponents[mode]
             effective = MAX_CONCURRENT_GAMES
             pool.start_measure()
             t0 = time.perf_counter()
-            res = run_benchmark_mode(mode, mode_opps, baseline_spec, games_per_mode, seed,
+            res = run_benchmark_mode(mode, pool_snakes, baseline_spec, games_per_mode, seed,
                                      effective, local_pool=pool)
             wall = time.perf_counter() - t0
             empty_s = pool.stop_measure()
@@ -750,14 +633,15 @@ def benchmark(modes: List[str], opponents: Dict[str, List[Opponent]], baseline_s
             empty_idle_core = workers * empty_s
             partial_idle_core = max(0.0, capacity - busy - empty_idle_core)
             turns = res["turns"]
-            exposed = res["opp_exposed_s"]
+            pool_compute = res["pool_s"]
+            pool_share_local = (pool_compute / busy) if busy > 0 else 0.0
+            pool_share_wall = (pool_compute / wall) if wall > 0 else 0.0
             failure = util < 0.90
             reason = None
             if failure:
                 idle_core = max(0.0, capacity - busy)
                 reason = (f"core_utilization {util:.1%} < 90%; idle_core_s={idle_core:.1f} "
-                          f"(empty_queue={empty_idle_core:.1f}s [games blocked on opponent "
-                          f"replies/deadlines, incl. 5 req/s/endpoint], "
+                          f"(empty_queue={empty_idle_core:.1f}s [no local moves queued], "
                           f"partial_queue={partial_idle_core:.1f}s)")
             out[mode] = {
                 "games": res["games"],
@@ -766,7 +650,6 @@ def benchmark(modes: List[str], opponents: Dict[str, List[Opponent]], baseline_s
                 "games_per_min": round(gpm, 2),
                 "turns": turns,
                 "avg_turns_per_game": round(turns / max(1, res["games"]), 1),
-                "avg_game_wall_s": round(wall / max(1, res["games"]), 2),
                 "concurrent_games": effective,
                 "workers": workers,
                 "busy_core_s": round(busy, 2),
@@ -775,9 +658,12 @@ def benchmark(modes: List[str], opponents: Dict[str, List[Opponent]], baseline_s
                 "empty_queue_wall_s": round(empty_s, 2),
                 "empty_queue_idle_core_s": round(empty_idle_core, 2),
                 "partial_idle_core_s": round(partial_idle_core, 2),
-                "exposed_opponent_wait_s": round(exposed, 2),
-                "exposed_opponent_wait_per_turn_ms": round(1000.0 * exposed / max(1, turns), 1),
-                "opponent_request_s": round(res["opp_s"], 2),
+                "pool_compute_s": round(pool_compute, 3),
+                "pool_compute_share_of_local": round(pool_share_local, 5),
+                "pool_compute_share_of_wall": round(pool_share_wall, 5),
+                "exposed_pool_wait_s": round(res["exposed_pool_s"], 3),
+                "exposed_pool_wait_per_turn_ms": round(
+                    1000.0 * res["exposed_pool_s"] / max(1, turns), 2),
                 "scheduler_failure": failure,
                 "scheduler_failure_reason": reason,
                 "est_300_games_min": round(300.0 / gpm, 1) if gpm else None,
@@ -789,7 +675,7 @@ def benchmark(modes: List[str], opponents: Dict[str, List[Opponent]], baseline_s
     return out
 
 
-def run_benchmark_mode(mode: str, mode_opponents: List[Opponent], baseline_spec: Any,
+def run_benchmark_mode(mode: str, pool_snakes: List[PoolSnake], baseline_spec: Any,
                        games: int, seed: int, concurrency: int,
                        local_pool: Optional[LocalMovePool] = None) -> Dict[str, Any]:
     rng = random.Random(seed)
@@ -797,7 +683,7 @@ def run_benchmark_mode(mode: str, mode_opponents: List[Opponent], baseline_spec:
     stats: List[GameStats] = []
     harness_errors = 0
     inflight: Dict[Any, int] = {}
-    cycle: List[Tuple[Opponent, Opponent]] = []
+    cycle: List[Tuple[PoolSnake, PoolSnake]] = []
     launched = 0
     game_num = 0
 
@@ -806,7 +692,7 @@ def run_benchmark_mode(mode: str, mode_opponents: List[Opponent], baseline_spec:
         if launched >= games:
             return False
         if not cycle:
-            pairs = _pairs(mode_opponents)
+            pairs = _pairs(pool_snakes)
             rng.shuffle(pairs)
             cycle.extend(pairs)
         if not cycle:
@@ -815,7 +701,7 @@ def run_benchmark_mode(mode: str, mode_opponents: List[Opponent], baseline_spec:
         launched += 1
         game_num += 1
         fut = ex.submit(simulate_game, mode, baseline_spec, baseline_spec, a, b,
-                        game_num, rng.randint(1, 2 ** 31 - 1), None, local_pool)
+                        game_num, rng.randint(1, 2 ** 31 - 1), local_pool)
         inflight[fut] = game_num
         return True
 
@@ -842,9 +728,8 @@ def run_benchmark_mode(mode: str, mode_opponents: List[Opponent], baseline_spec:
         "harness_errors": harness_errors,
         "wall_s": sum(s.wall_s for s in stats),
         "local_s": sum(s.local_s for s in stats),
-        "opp_s": sum(s.opp_s for s in stats),
-        "opp_exposed_s": sum(s.opp_exposed_s for s in stats),
-        "overhead_s": sum(s.overhead_s for s in stats),
+        "pool_s": sum(s.pool_s for s in stats),
+        "exposed_pool_s": sum(s.exposed_pool_s for s in stats),
         "turns": sum(s.turns for s in stats),
     }
 
@@ -869,11 +754,10 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     ap.add_argument("--target", required=False, choices=["PARITY", "IMPROVEMENT"],
                     help="Required for A/B runs.")
     ap.add_argument("--modes", default="all", help="all or comma/space separated subset")
-    ap.add_argument("--opponents", default=str(HARNESS_DIR / "opponents.json"),
-                    help="per-mode opponent list (default opponents.json)")
+    ap.add_argument("--pool", default=DEFAULT_POOL_PATH,
+                    help="local pool snake config (default pool_snakes.json)")
     ap.add_argument("--baseline-module", default=DEFAULT_BASELINE_MODULE)
     ap.add_argument("--variant-module", default=DEFAULT_VARIANT_MODULE)
-    ap.add_argument("--skip-smoke", action="store_true", help="skip pre-flight opponent info check")
     ap.add_argument("--benchmark-games", type=int, default=0,
                     help="run a base-vs-base throughput benchmark of N games/mode and exit")
     ap.add_argument("--seed", type=int, default=1)
@@ -883,27 +767,21 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
 def main(argv: Optional[List[str]] = None) -> int:
     args = parse_args(argv)
     modes = parse_modes(args.modes)
-    opponents = load_opponents(args.opponents)
-    # validate both local strategy specs load before starting
+    pool_snakes = load_pool(args.pool)
     load_strategy_module(args.baseline_module)
 
     if args.benchmark_games > 0:
         print(f"Benchmark: {args.benchmark_games} base-vs-base games/mode, modes={modes}")
-        result = benchmark(modes, opponents, args.baseline_module, args.benchmark_games, args.seed)
+        result = benchmark(modes, pool_snakes, args.baseline_module, args.benchmark_games,
+                           args.seed)
         print(json.dumps(result, indent=2))
         return 0
 
     if not args.target:
         raise SystemExit("ERROR: --target is required (PARITY or IMPROVEMENT)")
     load_strategy_module(args.variant_module)
-    if not args.skip_smoke:
-        for mode in modes:
-            for opp in opponents[mode]:
-                if not check_opponent_info(opp):
-                    print(f"[WARN] opponent info call failed: {opp.name} ({opp.base_url})",
-                          flush=True)
-    print(f"A/B target={args.target} modes={modes} opponents={args.opponents}")
-    result = run_ab_test(args.target, modes, opponents, args.variant_module,
+    print(f"A/B target={args.target} modes={modes} pool={args.pool}")
+    result = run_ab_test(args.target, modes, pool_snakes, args.variant_module,
                          args.baseline_module, max_games=MAX_GAMES, seed=args.seed)
     print(f"\nVERDICT: {result['verdict']} (target {result['target']})")
     return 0
