@@ -25,17 +25,9 @@ class _UpHandler(BaseHTTPRequestHandler):
 
 
 class TestThroughput(unittest.TestCase):
-    def test_author_concurrency_cap(self):
-        def mk(author, n):
-            return [Opponent(f"{author}{i}", f"{author}{i}", "http://x", author) for i in range(n)]
-        self.assertEqual(ab_test.author_concurrency_cap(mk("a", 1) + mk("b", 1)), 1)
-        self.assertEqual(ab_test.author_concurrency_cap(mk("a", 2)), 1)
-        self.assertEqual(ab_test.author_concurrency_cap(sum([mk(chr(97 + i), 1) for i in range(6)], [])), 3)
-        self.assertEqual(ab_test.author_concurrency_cap(mk("a", 3) + sum([mk(chr(98 + i), 1) for i in range(7)], [])), 3)
-
-    def test_max_concurrent_games_bounded_by_cores(self):
-        self.assertLessEqual(ab_test.max_concurrent_games(), 3)
-        self.assertGreaterEqual(ab_test.max_concurrent_games(), 1)
+    def test_concurrent_games_is_four(self):
+        self.assertEqual(ab_test.MAX_CONCURRENT_GAMES, 4)
+        self.assertFalse(hasattr(ab_test, "author_concurrency_cap"))
 
     def test_turn_limit_is_2000_and_not_scored(self):
         self.assertEqual(ab_test.HARNESS_TURN_LIMIT, 2000)

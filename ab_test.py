@@ -69,8 +69,7 @@ PLAYER_DEADLINE_S = 0.5
 TIMEOUT_S = 0.5
 MOVE_TIMEOUT_MS = 500
 RATE_PER_S = 5.0
-MAX_CONCURRENT_GAMES = 3
-CORES_PER_GAME = 2
+MAX_CONCURRENT_GAMES = 4
 HTTP_TIMEOUT_S = 10.0
 
 UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -87,20 +86,6 @@ else:
 
 class HarnessGameError(Exception):
     pass
-
-
-def max_concurrent_games() -> int:
-    cores = os.cpu_count() or 1
-    return max(1, min(MAX_CONCURRENT_GAMES, cores // CORES_PER_GAME))
-
-
-def author_concurrency_cap(opps: List["Opponent"]) -> int:
-    counts: Dict[str, int] = {}
-    for o in opps:
-        counts[o.author] = counts.get(o.author, 0) + 1
-    solo = sum(1 for c in counts.values() if c >= 2)
-    singles = sum(1 for c in counts.values() if c == 1)
-    return max(1, min(MAX_CONCURRENT_GAMES, solo + singles // 2))
 
 
 # --------------------------------------------------------------------------- strategy loading
@@ -353,6 +338,11 @@ def request_move(opp: Opponent, payload: Dict[str, Any]) -> Tuple[Optional[str],
         return None, time.perf_counter() - t0, True
 
 
+def _opp_task(opp: Opponent, payload: Dict[str, Any], t_issue: float):
+    mv, dt, err = request_move(opp, payload)
+    return mv, dt, err, time.perf_counter() - t_issue
+
+
 def check_opponent_info(opp: Opponent) -> bool:
     req = urllib.request.Request(opp.base_url, headers=HEADERS)
     try:
@@ -490,8 +480,7 @@ def simulate_game(mode: str, variant_spec: str, baseline_spec: str,
 
             # issue async opponent requests and local worker calls in parallel
             t_issue = time.perf_counter()
-            deadline = t_issue + PLAYER_DEADLINE_S
-            opp_futs = {sid: opp_ex.submit(request_move, opp_of[sid], payloads[sid])
+            opp_futs = {sid: opp_ex.submit(_opp_task, opp_of[sid], payloads[sid], t_issue)
                         for sid in opp_ids}
             for sid in local_ids:
                 worker = w_variant if role_of[sid] == "variant" else w_baseline
@@ -508,13 +497,6 @@ def simulate_game(mode: str, variant_spec: str, baseline_spec: str,
             local_turn = max(local_dts) if local_dts else 0.0
             local_s += local_turn
 
-            # wait for opponent replies up to the 500 ms deadline (never past it)
-            pending = [f for f in opp_futs.values() if not f.done()]
-            if pending:
-                remaining = deadline - time.perf_counter()
-                if remaining > 0:
-                    cf.wait(pending, timeout=remaining)
-
             moves: Dict[str, str] = {}
             opp_elapsed_max = 0.0
             for sid in local_ids:
@@ -525,16 +507,10 @@ def simulate_game(mode: str, variant_spec: str, baseline_spec: str,
                 moves[sid] = mv
             for sid in opp_ids:
                 opp = opp_of[sid]
-                fut = opp_futs[sid]
-                if fut.done():
-                    mv, dt, is_err = fut.result()
-                    opp_s += dt
-                    opp_elapsed_max = max(opp_elapsed_max, dt)
-                    err = bool(is_err) or mv is None or dt > PLAYER_DEADLINE_S
-                else:
-                    mv = None
-                    opp_elapsed_max = max(opp_elapsed_max, PLAYER_DEADLINE_S)
-                    err = True  # missed the 500 ms deadline
+                mv, dt, is_err, total_elapsed = opp_futs[sid].result()
+                opp_s += dt
+                opp_elapsed_max = max(opp_elapsed_max, total_elapsed)
+                err = bool(is_err) or mv is None or dt > PLAYER_DEADLINE_S
                 trigger = opp.record(err, mode, game_num)
                 if trigger:
                     stats.drops.append((opp.name, trigger, game_num))
@@ -608,15 +584,14 @@ def run_mode(mode: str, mode_opponents: List[Opponent], variant_spec: Any, basel
     rng = rng or random.Random()
     monitor = dec.ModeMonitor(target, saw_improvement=saw_improvement)
     drop_log: List[Tuple[str, str, int]] = []
-    inflight: Dict[Any, Tuple[int, set]] = {}
-    busy_authors: set = set()
+    inflight: Dict[Any, int] = {}
     results_buffer: Dict[int, Optional[GameStats]] = {}
     cycle_pairs: List[Tuple[Opponent, Opponent]] = []
     game_launched = 0
     next_eval = 1
     monitor_result: Optional[Tuple[str, str]] = None
     evaluated: List[GameStats] = []
-    conc = max_concurrent_games()
+    conc = MAX_CONCURRENT_GAMES
 
     def available() -> List[Opponent]:
         return [o for o in mode_opponents if not o.dropped]
@@ -631,28 +606,19 @@ def run_mode(mode: str, mode_opponents: List[Opponent], variant_spec: Any, basel
             pairs = _pairs(avail)
             rng.shuffle(pairs)
             cycle_pairs.extend(pairs)
-        pick = None
-        for i, (a, b) in enumerate(cycle_pairs):
-            if {a.author, b.author} & busy_authors:
-                continue
-            pick = i
-            break
-        if pick is None:
+        if not cycle_pairs:
             return False
-        a, b = cycle_pairs.pop(pick)
+        a, b = cycle_pairs.pop(0)
         game_launched += 1
         gnum = game_launched
-        au = {a.author, b.author}
-        busy_authors.update(au)
         seed = rng.randint(1, 2 ** 31 - 1)
         fut = ex.submit(simulate_game, mode, variant_spec, baseline_spec, a, b, gnum, seed,
                         drop_log)
-        inflight[fut] = (gnum, au)
+        inflight[fut] = gnum
         return True
 
     def finish(fut) -> None:
-        gnum, au = inflight.pop(fut)
-        busy_authors.difference_update(au)
+        gnum = inflight.pop(fut)
         try:
             results_buffer[gnum] = fut.result()
         except HarnessGameError as exc:
@@ -750,15 +716,7 @@ def benchmark(modes: List[str], opponents: Dict[str, List[Opponent]], baseline_s
     out: Dict[str, Any] = {}
     for mode in modes:
         mode_opps = opponents[mode]
-        cores_cap = max_concurrent_games()
-        author_cap = author_concurrency_cap(mode_opps)
-        effective = min(cores_cap, author_cap)
-        if author_cap < cores_cap:
-            binding = "author"
-        elif cores_cap < author_cap:
-            binding = "cores"
-        else:
-            binding = "tie"
+        effective = MAX_CONCURRENT_GAMES
         t0 = time.perf_counter()
         res = run_benchmark_mode(mode, mode_opps, baseline_spec, games_per_mode, seed, effective)
         wall = time.perf_counter() - t0
@@ -780,10 +738,7 @@ def benchmark(modes: List[str], opponents: Dict[str, List[Opponent]], baseline_s
             "avg_game_wall_s": round(wall / max(1, res["games"]), 2),
             "avg_local_s_per_game": round(res["local_s"] / max(1, res["games"]), 3),
             "avg_opp_s_per_game": round(res["opp_s"] / max(1, res["games"]), 3),
-            "cores_cap": cores_cap,
-            "author_cap": author_cap,
-            "effective_concurrency": effective,
-            "binding_constraint": binding,
+            "concurrent_games": effective,
             "est_300_games_min": round(300.0 / gpm, 1) if gpm else None,
             "est_400_games_min": round(400.0 / gpm, 1) if gpm else None,
             "est_800_games_min": round(800.0 / gpm, 1) if gpm else None,
@@ -797,8 +752,7 @@ def run_benchmark_mode(mode: str, mode_opponents: List[Opponent], baseline_spec:
     concurrency = max(1, concurrency)
     stats: List[GameStats] = []
     harness_errors = 0
-    busy_authors: set = set()
-    inflight: Dict[Any, set] = {}
+    inflight: Dict[Any, int] = {}
     cycle: List[Tuple[Opponent, Opponent]] = []
     launched = 0
     game_num = 0
@@ -811,22 +765,14 @@ def run_benchmark_mode(mode: str, mode_opponents: List[Opponent], baseline_spec:
             pairs = _pairs(mode_opponents)
             rng.shuffle(pairs)
             cycle.extend(pairs)
-        pick = None
-        for i, (a, b) in enumerate(cycle):
-            if {a.author, b.author} & busy_authors:
-                continue
-            pick = i
-            break
-        if pick is None:
+        if not cycle:
             return False
-        a, b = cycle.pop(pick)
+        a, b = cycle.pop(0)
         launched += 1
         game_num += 1
-        au = {a.author, b.author}
-        busy_authors.update(au)
         fut = ex.submit(simulate_game, mode, baseline_spec, baseline_spec, a, b,
                         game_num, rng.randint(1, 2 ** 31 - 1))
-        inflight[fut] = au
+        inflight[fut] = game_num
         return True
 
     with cf.ThreadPoolExecutor(max_workers=concurrency) as ex:
@@ -838,8 +784,7 @@ def run_benchmark_mode(mode: str, mode_opponents: List[Opponent], baseline_spec:
                 break
             done_futs, _ = cf.wait(list(inflight), return_when=cf.FIRST_COMPLETED)
             for fut in done_futs:
-                au = inflight.pop(fut)
-                busy_authors -= au
+                inflight.pop(fut)
                 try:
                     stats.append(fut.result())
                 except HarnessGameError as exc:
