@@ -4,65 +4,80 @@ import unittest
 from unittest import mock
 
 import ab_test
-from ab_test import GameStats, Opponent
+from ab_test import GameStats, PoolSnake
+
+
+def _pool(n=4):
+    return [PoolSnake(f"o{i}", f"O{i}", f"http://x{i}") for i in range(n)]
 
 
 class TestScheduler(unittest.TestCase):
-    def test_author_disjoint_and_at_most_3_concurrent(self):
-        opps = [Opponent(f"o{i}", f"O{i}", f"http://x{i}", f"auth{i}") for i in range(6)]
-        active = []
-        max_active = [0]
-        overlap = [False]
-        lock = threading.Lock()
+    def test_progress_callback_fires_per_evaluated_game(self):
+        pool = _pool(2)
+        calls = []
 
-        def fake(mode, v, bl, a, b, gnum, seed, drop_sink=None):
-            au = {a.author, b.author}
-            with lock:
-                for existing in active:
-                    if existing & au:
-                        overlap[0] = True
-                active.append(au)
-                max_active[0] = max(max_active[0], len(active))
-            time.sleep(0.03)
-            with lock:
-                active.remove(au)
+        def fake(mode, v, bl, a, b, gnum, seed, local_pool=None):
             gs = GameStats()
             gs.turns = 1
             gs.d = 0.0
             return gs
 
         with mock.patch.object(ab_test, "simulate_game", side_effect=fake):
-            res = ab_test.run_mode("standard", opps, None, None, "PARITY", False, max_games=12)
-        self.assertFalse(overlap[0])
-        self.assertLessEqual(max_active[0], 3)
-        self.assertGreaterEqual(max_active[0], 2)
-        self.assertEqual(res["games"], 12)
+            res = ab_test.run_mode(
+                "standard", pool, None, None, "PARITY", False, max_games=5,
+                progress_cb=lambda mode, mon, el, gs=None: calls.append((mode, mon.n)))
+        self.assertEqual([n for _, n in calls], [1, 2, 3, 4, 5])
+        self.assertTrue(all(m == "standard" for m, _ in calls))
+        self.assertEqual(res["games"], 5)
+
+    def test_eight_concurrent_games(self):
+        pool = _pool(4)
+        active = [0]
+        max_active = [0]
+        lock = threading.Lock()
+
+        def fake(mode, v, bl, a, b, gnum, seed, local_pool=None):
+            with lock:
+                active[0] += 1
+                max_active[0] = max(max_active[0], active[0])
+            time.sleep(0.05)
+            with lock:
+                active[0] -= 1
+            gs = GameStats()
+            gs.turns = 1
+            gs.d = 0.0
+            return gs
+
+        with mock.patch.object(ab_test, "simulate_game", side_effect=fake):
+            res = ab_test.run_mode("standard", pool, None, None, "PARITY", False, max_games=16)
+        self.assertEqual(max_active[0], 8)
+        self.assertEqual(res["games"], 16)
 
     def test_revert_stops_run_early(self):
-        opps = [Opponent("a", "A", "http://a", "authA"), Opponent("b", "B", "http://b", "authB")]
+        pool = _pool(2)
 
-        def fake(mode, v, bl, a, b, gnum, seed, drop_sink=None):
+        def fake(mode, v, bl, a, b, gnum, seed, local_pool=None):
             gs = GameStats()
             gs.turns = 1
             gs.d = -3.0
             return gs
 
         with mock.patch.object(ab_test, "simulate_game", side_effect=fake):
-            res = ab_test.run_mode("standard", opps, None, None, "IMPROVEMENT", False, max_games=200)
+            res = ab_test.run_mode("standard", pool, None, None, "IMPROVEMENT", False, max_games=200)
         self.assertEqual(res["result"], "REVERT")
         self.assertLess(res["games"], 60)
 
     def test_keep_improvement(self):
-        opps = [Opponent("a", "A", "http://a", "authA"), Opponent("b", "B", "http://b", "authB")]
+        pool = _pool(2)
 
-        def fake(mode, v, bl, a, b, gnum, seed, drop_sink=None):
+        def fake(mode, v, bl, a, b, gnum, seed, local_pool=None):
             gs = GameStats()
             gs.turns = 1
             gs.d = 3.0
             return gs
 
         with mock.patch.object(ab_test, "simulate_game", side_effect=fake):
-            res = ab_test.run_mode("standard", opps, None, None, "IMPROVEMENT", False, max_games=200)
+            res = ab_test.run_mode("standard", pool, None, None, "IMPROVEMENT", False, max_games=200)
         self.assertEqual(res["result"], "KEEP")
         self.assertLess(res["games"], 60)
 

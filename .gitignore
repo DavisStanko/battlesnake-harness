@@ -24,5 +24,3 @@ ab_results/
 constrictor_opening_book*.json
 triage_fixtures/
 
-# Private opponent list
-opponents.json
