@@ -35,7 +35,7 @@ from __future__ import annotations
 import math
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
-MAX_GAMES = 800
+MAX_GAMES = 400
 MIN_GAMES = 30
 C_BETTER = 2.70          # calibrated and verified, see README "Constants". Do not edit by hand.
 C_WORSE = 2.70

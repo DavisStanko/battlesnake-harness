@@ -42,7 +42,7 @@ VERDICT_CHIP = {"KEEP": "BETTER", "REVERT": "WORSE", "PARITY": "EQUAL", "NOT_WOR
 def calculate_eta(data: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     """ETA from each running mode's live pace: games / time * games left."""
     data = data or {}
-    default_max = int(data.get("max_games", 800) or 800)
+    default_max = int(data.get("max_games", 400) or 400)
     modes_by = {m.get("mode"): m for m in data.get("modes", []) if isinstance(m, dict)}
     breakdown: List[Dict[str, Any]] = []
     total = 0.0
@@ -102,7 +102,7 @@ def build_api_data(state: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     data.setdefault("target", "PARITY")
     data.setdefault("verdict", None)
     data.setdefault("running", False)
-    data.setdefault("max_games", 800)
+    data.setdefault("max_games", 400)
     data.pop("any_worse", None)
     provided = {m.get("mode"): m for m in data.get("modes", []) if isinstance(m, dict)}
     modes: List[Dict[str, Any]] = []
@@ -111,7 +111,7 @@ def build_api_data(state: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         m.setdefault("mode", mode)
         m.setdefault("label", MODE_LABELS[mode])
         m.setdefault("games", 0)
-        m.setdefault("max_games", data.get("max_games", 800))
+        m.setdefault("max_games", data.get("max_games", 400))
         m.setdefault("status", "queued")
         m.setdefault("result", None)
         m.setdefault("wall_seconds", 0.0)
@@ -520,7 +520,7 @@ function render(data){
   const rows=document.getElementById("matrixTableBody");rows.innerHTML="";
   let played=0,planned=0;let worst=null;
   MODES.forEach(mode=>{
-    const m=modes[mode]||{games:0,max_games:800,chip:"QUEUED"};
+    const m=modes[mode]||{games:0,max_games:400,chip:"QUEUED"};
     const chip=(m.chip||"QUEUED");const cls="status-chip status-chip-"+chip.toLowerCase();
     const pct=m.max_games?Math.min(100,100*m.games/m.max_games):0;
     played+=(m.games||0);planned+=(m.max_games||0);
@@ -537,7 +537,7 @@ function render(data){
     const tr=document.createElement("tr");
     if(m.status==="running")tr.className="active-running";
     tr.innerHTML=`<td class="td-left"><span class="mode-name">${esc(LABELS[mode])}</span></td>
-      <td>${m.games||0} / ${m.max_games||800}</td>
+      <td>${m.games||0} / ${m.max_games||400}</td>
       <td style="color:var(--pipeline-green); font-weight:700;">${varPts}</td>
       <td style="color:var(--baseline-color); font-weight:700;">${basePts}</td>
       <td style="color:${deltaColor}; font-weight:700;">${deltaText}</td>

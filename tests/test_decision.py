@@ -17,21 +17,21 @@ class TestDecision(unittest.TestCase):
 
     def test_constants(self):
         self.assertEqual(dec.MODES, ["constrictor", "royale", "standard"])
-        self.assertEqual(dec.MAX_GAMES, 800)
+        self.assertEqual(dec.MAX_GAMES, 400)
         self.assertEqual(dec.MIN_GAMES, 30)
         self.assertEqual(dec.C_BETTER, 2.70)
         self.assertEqual(dec.C_WORSE, 2.70)
 
     def test_boundary(self):
-        self.assertAlmostEqual(dec.boundary(800, 2.70), 2.70)
-        self.assertAlmostEqual(dec.boundary(30, 2.70), 2.70 * math.sqrt(800 / 30))
-        self.assertAlmostEqual(dec.barrier(2.70), 2.70 * math.sqrt(800))
+        self.assertAlmostEqual(dec.boundary(400, 2.70), 2.70)
+        self.assertAlmostEqual(dec.boundary(30, 2.70), 2.70 * math.sqrt(400 / 30))
+        self.assertAlmostEqual(dec.barrier(2.70), 2.70 * math.sqrt(400))
 
     def test_monitor_keep_improvement(self):
         m = dec.ModeMonitor("IMPROVEMENT")
         res = n = None
         n = 0
-        while res is None and n < 800:
+        while res is None and n < 400:
             n += 1
             res = m.update(3.0)
         self.assertIsNotNone(res)
@@ -42,7 +42,7 @@ class TestDecision(unittest.TestCase):
         m = dec.ModeMonitor("IMPROVEMENT")
         res = None
         n = 0
-        while res is None and n < 800:
+        while res is None and n < 400:
             n += 1
             res = m.update(-3.0)
         self.assertIsNotNone(res)
@@ -51,20 +51,20 @@ class TestDecision(unittest.TestCase):
     def test_parity_target_run_verdict(self):
         # A mode may cross BETTER and stop under a PARITY target, but the run verdict stays PARITY.
         def src(mode):
-            for _ in range(800):
+            for _ in range(400):
                 yield 3.0
 
         self.assertEqual(dec.run_ab_test("PARITY", src)["verdict"], "PARITY")
 
     def test_run_logic_keep_revert(self):
         def src_pos(mode):
-            for _ in range(800):
+            for _ in range(400):
                 yield 3.0 if mode == "standard" else 0.0
 
         self.assertEqual(dec.run_ab_test("IMPROVEMENT", src_pos)["verdict"], "KEEP")
 
         def src_neg(mode):
-            for _ in range(800):
+            for _ in range(400):
                 yield -3.0 if mode == "constrictor" else 0.0
 
         res = dec.run_ab_test("IMPROVEMENT", src_neg)
