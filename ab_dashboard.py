@@ -121,6 +121,7 @@ def build_api_data(state: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     data["modes"] = modes
     data["header_status"] = header_status(data)
     data["eta"] = calculate_eta(data)
+    data["server_time"] = round(time.time(), 3)
     return data
 
 
@@ -412,12 +413,109 @@ const MODES=["constrictor","royale","standard"];
 const LABELS={constrictor:"Constrictor 4P",royale:"Royale 4P",standard:"Standard 4P"};
 function formatDuration(sec,defaultVal='--'){if(sec==null||isNaN(sec)||Number(sec)<0)return defaultVal;const t=Math.round(Number(sec));const h=Math.floor(t/3600),m=Math.floor((t%3600)/60),s=t%60;if(h>0)return `${h}:${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`;return `${m}:${String(s).padStart(2,'0')}`;}
 function esc(s){return String(s??"").replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+// Single clock for every dashboard timer. All displayed clocks are derived from
+// one integer server-aligned second so elapsed/left/per-mode timers tick in unison.
+const TimerStore={
+  latestData:null,
+  clockOffsetMs:0,
+  fallbackKey:null,
+  fallbackAtSec:0,
+  fallbackElapsedSec:0,
+  fallbackEtaSec:null,
+  lastRenderedSecond:null,
+  serverNowMs(){return Date.now()+this.clockOffsetMs;},
+  stateKey(data){
+    return JSON.stringify({
+      running:!!data.running,
+      elapsed:Number(data.elapsed_seconds)||0,
+      modes:(data.modes||[]).map(m=>[m.mode,m.status,m.games,m.wall_seconds,m.result]),
+      eta:(data.eta&&data.eta.total_eta_seconds!=null)?data.eta.total_eta_seconds:null
+    });
+  },
+  sync(data){
+    if(!data)return null;
+    this.latestData=data;
+    if(typeof data.server_time==="number"&&isFinite(data.server_time)){
+      this.clockOffsetMs=data.server_time*1000-Date.now();
+    }
+    const nowSec=Math.floor(this.serverNowMs()/1000);
+    const key=this.stateKey(data);
+    if(key!==this.fallbackKey){
+      this.fallbackKey=key;
+      this.fallbackAtSec=nowSec;
+      this.fallbackElapsedSec=Math.max(0,Number(data.elapsed_seconds)||0);
+      this.fallbackEtaSec=(data.eta&&data.eta.total_eta_seconds!=null)?Number(data.eta.total_eta_seconds):null;
+    }
+    const snap=this.snapshot(data);
+    this.lastRenderedSecond=snap.tickSecond;
+    return snap;
+  },
+  snapshot(data){
+    data=data||this.latestData||{};
+    const nowSec=Math.floor(this.serverNowMs()/1000);
+    const running=!!data.running;
+    const deltaSec=running?Math.max(0,nowSec-this.fallbackAtSec):0;
+    const fallbackElapsed=running?this.fallbackElapsedSec+deltaSec:Math.max(0,Number(data.elapsed_seconds)||0);
+    const hasStartedAt=(typeof data.started_at==="number"&&isFinite(data.started_at)&&data.started_at>0);
+    const elapsed=(running&&hasStartedAt)?Math.max(0,Math.round(nowSec-data.started_at)):fallbackElapsed;
+    let left=null;
+    if(running){
+      const eta=(data.eta&&data.eta.total_eta_seconds!=null)?Number(data.eta.total_eta_seconds):null;
+      if(eta!==null&&isFinite(eta)){
+        if(hasStartedAt){
+          const targetSec=(Number(data.elapsed_seconds)||0)+eta;
+          left=Math.max(0,Math.round(targetSec-(nowSec-data.started_at)));
+        }else{
+          const baseEta=this.fallbackEtaSec!==null?this.fallbackEtaSec:eta;
+          left=Math.max(0,Math.round(baseEta-deltaSec));
+        }
+      }
+    }
+    const modeElapsed={};
+    (data.modes||[]).forEach(m=>{
+      if(m.status==="running"&&running){
+        if(typeof m.started_at==="number"&&isFinite(m.started_at)&&m.started_at>0){
+          modeElapsed[m.mode]=Math.max(0,Math.round(nowSec-m.started_at));
+        }else{
+          const wall=Math.max(0,Number(m.wall_seconds)||0);
+          modeElapsed[m.mode]=Math.max(0,Math.round(wall+deltaSec));
+        }
+      }else if(m.status==="done"){
+        const wall=Number(m.wall_seconds)||0;
+        modeElapsed[m.mode]=wall>0?wall:null;
+      }else{
+        modeElapsed[m.mode]=null;
+      }
+    });
+    return {running:running,tickSecond:nowSec,elapsed:elapsed,left:left,modeElapsed:modeElapsed};
+  },
+  tick(){
+    const data=this.latestData;
+    if(!data||!data.running)return;
+    const snap=this.snapshot(data);
+    if(snap.tickSecond===this.lastRenderedSecond)return;
+    this.lastRenderedSecond=snap.tickSecond;
+    renderTimerFields(data,snap);
+  }
+};
+function renderTimerFields(data,snap){
+  if(!data||!snap)return;
+  const elapsedEl=document.getElementById("headerStatElapsed");
+  if(elapsedEl)elapsedEl.textContent=formatDuration(snap.elapsed);
+  const leftEl=document.getElementById("headerStatLeft");
+  if(leftEl)leftEl.textContent=formatDuration(snap.left);
+  MODES.forEach(mode=>{
+    const cell=document.getElementById("modeTime-"+mode);
+    if(cell)cell.textContent=formatDuration(snap.modeElapsed[mode]);
+  });
+}
 function render(data){
   const status=(data.header_status||"IDLE");
   const badge=document.getElementById("statusBadge");badge.className="badge badge-status-"+status.toLowerCase();
   document.getElementById("statusText").textContent=status;
   document.getElementById("headerSubtext").textContent="Testing: "+(data.desc||"Unspecified Experiment");
   document.getElementById("targetText").textContent="🎯 "+(data.target||"PARITY");
+  const snap=TimerStore.sync(data);
   const modes={};(data.modes||[]).forEach(m=>modes[m.mode]=m);
   const rows=document.getElementById("matrixTableBody");rows.innerHTML="";
   let played=0,planned=0;let worst=null;
@@ -427,8 +525,6 @@ function render(data){
     const pct=m.max_games?Math.min(100,100*m.games/m.max_games):0;
     played+=(m.games||0);planned+=(m.max_games||0);
     if(chip==="WORSE")worst=m;
-    const timeVal=(m.wall_seconds&&m.wall_seconds>0)?m.wall_seconds:null;
-    const timeText=timeVal?formatDuration(timeVal):"--";
     const mean=(m.mean_d===undefined||m.mean_d===null)?null:Number(m.mean_d);
     const deltaText=mean===null?"--":(mean>=0?"+":"")+mean.toFixed(3);
     const deltaColor=mean===null?"var(--text-muted)":(mean>0.05?"var(--pipeline-green)":(mean<-0.05?"var(--pipeline-red)":"var(--pipeline-amber)"));
@@ -446,14 +542,12 @@ function render(data){
       <td style="color:var(--baseline-color); font-weight:700;">${basePts}</td>
       <td style="color:${deltaColor}; font-weight:700;">${deltaText}</td>
       <td>${sd}</td><td style="color:${zColor}; font-weight:600;">${zText}</td>
-      <td class="muted">${timeText}</td>
+      <td class="muted" id="modeTime-${mode}">--</td>
       <td><span class="${cls}">${chip}</span></td>`;
     rows.appendChild(tr);
   });
-  const totalEta=(data.eta&&data.eta.total_eta_seconds!=null)?data.eta.total_eta_seconds:null;
+  renderTimerFields(data,snap);
   document.getElementById("headerProgressBar").style.width=(planned?Math.min(100,100*played/planned):0)+"%";
-  document.getElementById("headerStatElapsed").textContent=formatDuration(data.elapsed_seconds);
-  document.getElementById("headerStatLeft").textContent=formatDuration(totalEta);
   document.getElementById("threadsCount").textContent=(data.threads!=null?data.threads:"--");
   const active=(data.modes||[]).find(m=>m.status==="running");
   if(active&&active.games>0&&active.wall_seconds>0){document.getElementById("headerStatRate").textContent=(active.games/active.wall_seconds*60).toFixed(1)+" games/min";}
@@ -468,7 +562,7 @@ function render(data){
 }
 async function poll(){try{const r=await fetch('/api/data',{cache:'no-store'});if(!r.ok)throw new Error(r.status);render(await r.json());document.getElementById('err').textContent='';}
 catch(e){document.getElementById('err').textContent='Dashboard disconnected ('+e+')';}}
-render(__INITIAL_DATA__);poll();setInterval(poll,1000);
+render(__INITIAL_DATA__);poll();setInterval(poll,1000);setInterval(()=>TimerStore.tick(),100);
 </script></body></html>"""
 
 def main() -> int:

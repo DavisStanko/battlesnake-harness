@@ -99,6 +99,7 @@ class TestDashboard(unittest.TestCase):
         self.assertEqual([m["label"] for m in data["modes"]],
                          [dash.MODE_LABELS[m] for m in dash.MODES])
         self.assertIn("eta", data)
+        self.assertIsInstance(data["server_time"], float)
         self.assertNotIn("pool", json.dumps(data))
         self.assertNotIn("duel", json.dumps(data))
 
@@ -125,6 +126,8 @@ class TestDashboard(unittest.TestCase):
         fd = FakeDash()
         rep = ab.DashboardReporter("desc", "IMPROVEMENT", dash.MODES, 800, fd)
         rep.start_mode("constrictor")
+        started = {m["mode"]: m for m in fd.updates[-1]["modes"]}["constrictor"]
+        self.assertIsInstance(started["started_at"], float)
         mon = dec.ModeMonitor("IMPROVEMENT", max_games=800)
         mon.update(1.0)
         rep.update_game("constrictor", mon, 2.5)
