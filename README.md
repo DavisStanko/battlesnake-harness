@@ -13,7 +13,7 @@ Statistically rigorous A/B testing harness and in-process simulation engine for 
 - **One stage, three modes.** Every game has four snakes: the variant, the baseline, and two local pool snakes. The modes are Constrictor, Royale and Standard. There is no duel and no separate pool stage.
 - **One number per game.** `d = variant points - baseline points` in the same game. The variant and the baseline always face the same opponents on the same board.
 - **Stated error rates.** For a variant that is identical to the baseline, a run gives a false IMPROVEMENT at most 2.5% of the time and a false REVERT at most 2.5% of the time. See [Goals and guarantees](#goals-and-guarantees).
-- **Sequential testing with a moving boundary.** Results are checked after every game from game 30. The evidence bar starts very high and falls smoothly to one final threshold at game 800. See [Statistics](#statistics).
+- **Sequential testing with a moving boundary.** Results are checked after every game from game 30. The evidence bar starts very high and falls smoothly to one final threshold at game 400. See [Statistics](#statistics).
 - **Target-driven questions.** Every run declares a target (IMPROVEMENT or PARITY). The target decides which question each mode asks.
 - **Early exit that never changes a verdict.** A proven seal stops a mode when no future game can change what the run needs.
 - **Live web dashboard** with live ETA for the running mode.
@@ -28,14 +28,14 @@ Read this section before you change or review any test logic (`ab_test.py`, the 
 | :--- | :--- |
 | Game | variant, baseline, 2 local pool snakes; modes constrictor, royale, standard |
 | Per-game statistic | `d = P_variant - P_baseline`, points 3/2/1/0, ties split evenly, range -3 to +3 |
-| Games | `MAX_GAMES` 800 per mode (2,400 per run at most), `MIN_GAMES` 30 |
+| Games | `MAX_GAMES` 400 per mode (1,200 per run at most), `MIN_GAMES` 30 |
 | Checks | after every game from game 30, one boundary shape |
-| Boundary | `b(n) = c * sqrt(800 / n)`, `C_BETTER = 2.70`, `C_WORSE = 2.70` |
+| Boundary | `b(n) = c * sqrt(400 / n)`, `C_BETTER = 2.70`, `C_WORSE = 2.70` |
 | Error budget | at most 2.5% false IMPROVEMENT and at most 2.5% false REVERT, each, for the whole run, when the variant is identical to the baseline |
 | Tests that share the budget | BETTER: 3 modes. WORSE: 3 modes |
 | Calibration target | 95% of the limit (2.375%), so Monte Carlo noise stays under the limit |
 | Final check | at least 100,000 simulated runs (error about +-0.09%). Pass when estimate plus error is at most the limit |
-| Smallest gain with 80% power (one mode) | about +0.155 points per game for the variant, about -0.16 for a loss |
+| Smallest gain with 80% power (one mode) | about +0.22 points per game for the variant, about -0.22 for a loss |
 | Seal ranges | `d` in [-3, +3] |
 
 ### A change to the test logic is statistically sound only if all of these are true
@@ -107,10 +107,10 @@ Give these items, with real numbers:
 
 | Promise | Value | How it is checked |
 | :--- | :--- | :--- |
-| False IMPROVEMENT (variant identical to baseline) | at most 2.5% | simulation of the whole procedure: 2.0% in the two hardest scenarios tested, 100,000 runs each |
-| False REVERT (variant identical to baseline) | at most 2.5% | same simulation: 2.0% |
-| Maximum games | 800 per mode | `MAX_GAMES` |
-| Minimum games before any exit | 30 | `MIN_GAMES`. The boundary at game 30 is about 13.9, so a real exit needs a large effect and many games |
+| False IMPROVEMENT (variant identical to baseline) | at most 2.5% | simulation of the whole procedure at 400 games: 2.0% (base scenario), 100,000 runs |
+| False REVERT (variant identical to baseline) | at most 2.5% | same simulation: 2.1% |
+| Maximum games | 400 per mode | `MAX_GAMES` |
+| Minimum games before any exit | 30 | `MIN_GAMES`. The boundary at game 30 is about 9.9, so a real exit needs a large effect and many games |
 
 "Identical" means the variant plays like the baseline in every mode. The two error rates are controlled separately, per direction, across the three modes together.
 
@@ -120,29 +120,29 @@ A run can never prove that two snakes are equal. PARITY means "no difference was
 
 One mode has a true effect, the other two are unchanged. Opponents are moderately strong (the baseline finishes ahead of one of them 27% of the time). "Gain" is the change in the variant's average points per game. In this setup the baseline averages about 1.04 points.
 
-| True change in the variant's points | `d` (variant minus baseline) | Result flagged | Chance (whole run) | Games per run (of 2,400) |
+| True change in the variant's points | `d` (variant minus baseline) | Result flagged | Chance (whole run) | Games per run (of 1,200) |
 | ---: | ---: | :--- | ---: | ---: |
-| -0.18 | -0.25 | WORSE | 94% | 2,038 |
-| -0.09 | -0.13 | WORSE | 34% | 2,250 |
-| 0 | 0 | false KEEP / false REVERT | 2.1% / 1.9% | 2,289 |
-| +0.06 | +0.09 | BETTER | 15% | 2,278 |
-| +0.10 | +0.14 | BETTER | 34% | 2,247 |
-| +0.16 | +0.23 | BETTER | 82% | 2,108 |
-| +0.23 | +0.32 | BETTER | 98% | 1,959 |
+| -0.18 | -0.25 | WORSE | 66% | 1,075 |
+| -0.09 | -0.13 | WORSE | 17% | 1,123 |
+| 0 | 0 | false KEEP / false REVERT | 2.2% / 1.8% | 1,126 |
+| +0.06 | +0.09 | BETTER | 8% | 1,126 |
+| +0.10 | +0.14 | BETTER | 16% | 1,123 |
+| +0.16 | +0.23 | BETTER | 48% | 1,097 |
+| +0.23 | +0.32 | BETTER | 82% | 1,043 |
 
 These numbers are model estimates (error about +-1%). The pilot replaces the model with real data. Games per run assume the IMPROVEMENT target with the seal on. A PARITY run uses about 40 fewer games when nothing changes.
 
 Rules of thumb:
 
-- With 800 games, one mode shows a gain of about +0.155 points per game 80% of the time. Smaller gains usually end as PARITY.
-- A PARITY pass means "no regression larger than about 0.16 points per game was found". It does not mean "no regression".
+- With 400 games, one mode shows a gain of about +0.22 points per game 80% of the time. Smaller gains usually end as PARITY.
+- A PARITY pass means "no regression larger than about 0.22 points per game was found". It does not mean "no regression".
 - Detecting half the effect with the same chance needs about 4 times the games. Changing `MAX_GAMES` needs a recalibration.
-- A variant that does nothing uses almost the full budget: about 2,290 of 2,400 games. Early exit pays on clear results.
+- A variant that does nothing uses almost the full budget: about 1,126 of 1,200 games (about 1,101 for PARITY). Early exit pays on clear results.
 - If the real sd of `d` is 20% larger than the model, you need about 44% more games for the same chances.
 
 ### Compute cost
 
-A null variant plays about 2,290 of the 2,400 games (IMPROVEMENT target; about 2,250 for PARITY). The wall-clock time depends on two numbers you must measure: the time per move of your own snakes (the variant and the baseline run locally) and the number of turns per game. Pool snakes are local lightweight implementations whose compute is negligible next to the local minimax compute.
+A null variant plays about 1,126 of the 1,200 games (IMPROVEMENT target; about 1,101 for PARITY). The wall-clock time depends on two numbers you must measure: the time per move of your own snakes (the variant and the baseline run locally) and the number of turns per game. Pool snakes are local lightweight implementations whose compute is negligible next to the local minimax compute.
 
 ```
 wall-clock  ~  games x turns per game x 2 local snakes x time per move / cores
@@ -150,16 +150,16 @@ wall-clock  ~  games x turns per game x 2 local snakes x time per move / cores
 
 Table for a null run, 200 turns per game, 8 cores (replace with measured numbers):
 
-| Time per move of the variant and baseline | 800 games per mode (2,289 games) | 400 games per mode (1,126 games) |
-| ---: | ---: | ---: |
-| 50 ms | 1.6 h | 0.8 h |
-| 100 ms | 3.2 h | 1.6 h |
-| 250 ms | 7.9 h | 3.9 h |
-| 500 ms (worst case) | 15.9 h | 7.8 h |
+| Time per move of the variant and baseline | 400 games per mode (1,126 games) |
+| ---: | ---: |
+| 50 ms | 0.8 h |
+| 100 ms | 1.6 h |
+| 250 ms | 3.9 h |
+| 500 ms (worst case) | 7.8 h |
 
 Local moves run on a shared work queue consumed by one worker process per core; up to 8 games run in flight.
 
-What halving `MAX_GAMES` costs (one mode changes, the other two do not; constants calibrated and verified for each row; model estimates):
+What changing `MAX_GAMES` costs (one mode changes, the other two do not; constants calibrated and verified for each row; model estimates):
 
 | `MAX_GAMES` | Error limit | c | Gain caught 80% of the time | KEEP at gain +0.06 / +0.10 / +0.16 / +0.23 | REVERT at gain -0.09 / -0.18 | Games for a null run |
 | ---: | ---: | ---: | ---: | :--- | :--- | ---: |
@@ -214,9 +214,9 @@ flowchart TD
     C -->|"PARITY target, or an earlier mode is KEEP"| E["worse or not?"]
     D -->|"crosses BETTER"| K["mode KEEP"]
     D -->|"crosses WORSE"| R["REVERT: run ends"]
-    D -->|"no crossing possible, or 800 games"| P["mode PARITY"]
+    D -->|"no crossing possible, or 400 games"| P["mode PARITY"]
     E -->|"crosses WORSE"| R
-    E -->|"cannot cross WORSE, or 800 games"| N["mode not worse"]
+    E -->|"cannot cross WORSE, or 400 games"| N["mode not worse"]
     K --> G{"more modes?"}
     P --> G
     N --> G
@@ -240,7 +240,7 @@ Rules that follow from the flow:
 
 ## The Pipeline
 
-There is one stage. It plays the three modes in order: Constrictor 4P, Royale 4P, Standard 4P. Up to 800 games per mode. Each mode is checked after every game from game 30 against the BETTER and WORSE boundaries. A REVERT in any mode rejects the run.
+There is one stage. It plays the three modes in order: Constrictor 4P, Royale 4P, Standard 4P. Up to 400 games per mode. Each mode is checked after every game from game 30 against the BETTER and WORSE boundaries. A REVERT in any mode rejects the run.
 
 ### Verdict Sealing (Early Exit)
 
@@ -274,23 +274,21 @@ KEEP    when  z_n >=  b_better(n)      c = C_BETTER
 REVERT  when  z_n <= -b_worse(n)       c = C_WORSE
 ```
 
-The boundary is checked after every game from `MIN_GAMES`. At the last game (`n = 800`) it equals `c`, so there is no separate final threshold.
+The boundary is checked after every game from `MIN_GAMES`. At the last game (`n = 400`) it equals `c`, so there is no separate final threshold.
 
 Because `b(n) * sqrt(n)` is constant, the rule is the same as a fixed target on the cumulative sum:
 
 ```
-KEEP    when  S_n >=  K_better * s_n       K_better = C_BETTER * sqrt(800)
-REVERT  when  S_n <= -K_worse  * s_n       K_worse  = C_WORSE  * sqrt(800)
+KEEP    when  S_n >=  K_better * s_n       K_better = C_BETTER * sqrt(400)
+REVERT  when  S_n <= -K_worse  * s_n       K_worse  = C_WORSE  * sqrt(400)
 ```
 
 | Game n | boundary (c = 2.70) |
 | ---: | ---: |
-| 30 | 13.94 |
-| 100 | 7.64 |
-| 200 | 5.40 |
-| 400 | 3.82 |
-| 600 | 3.12 |
-| 800 | 2.70 |
+| 30 | 9.86 |
+| 100 | 5.40 |
+| 200 | 3.82 |
+| 400 | 2.70 |
 
 **Why the boundary moves.** Checking a fixed z after every game gives many chances to cross by luck. A fixed z of 1.96 checked after every game gives a wrong result in a quarter of runs or more, not 5%. A high early bar spends almost no error early. The falling bar then lets clear results exit as soon as the evidence is strong enough.
 
@@ -298,7 +296,7 @@ REVERT  when  S_n <= -K_worse  * s_n       K_worse  = C_WORSE  * sqrt(800)
 
 | Constant | Value | Meaning |
 | :--- | ---: | :--- |
-| `MAX_GAMES` | 800 | games per mode |
+| `MAX_GAMES` | 400 | games per mode |
 | `MIN_GAMES` | 30 | first game at which a boundary is checked |
 | `C_BETTER` | 2.70 | BETTER boundary constant |
 | `C_WORSE` | 2.70 | WORSE boundary constant |
@@ -308,11 +306,11 @@ The error budget is 2.5% per direction for the whole run:
 - **False IMPROVEMENT:** at most 2.5%. Three modes can each cross BETTER by chance.
 - **False REVERT:** at most 2.5%. Three modes can each cross WORSE by chance.
 
-The constants come from simulation of the whole procedure (all modes, sequential checks, the seal), not from a formula. Calibration at a 2.5% limit gave `c` between 2.61 and 2.67 across 7 scenarios: opponent strength 0.5 to 2.0 (the baseline finishes ahead of one strong snake 38% down to 12% of the time), mixed opponent strengths, no ties, and high ties (15%/10%/15%). The shipped value 2.70 sits above all of them. A check with 100,000 fresh runs gave 2.0% false IMPROVEMENT and 2.0% false REVERT in the high-tie scenario and in the strong-opponent scenario (limit 2.5%). Use `verify` to repeat the check.
+The constants come from simulation of the whole procedure (all modes, sequential checks, the seal), not from a formula. Calibration at a 2.5% limit gave `c` between 2.61 and 2.67 across 7 scenarios: opponent strength 0.5 to 2.0 (the baseline finishes ahead of one strong snake 38% down to 12% of the time), mixed opponent strengths, no ties, and high ties (15%/10%/15%). The shipped value 2.70 sits above all of them. At 800 games, a check with 100,000 fresh runs gave 2.0% false IMPROVEMENT and 2.0% false REVERT in the high-tie scenario and in the strong-opponent scenario (limit 2.5%). Use `verify` to repeat the check.
 
-The same check also passed with opponents at the top of the selection band (baseline ahead 45%: 2.0% false IMPROVEMENT, 2.1% false REVERT) and with equal-strength opponents (50%: 2.0% and 2.0%). The constants hardly depend on `MAX_GAMES`: calibration at 400, 600 and 800 games per mode gave 2.62 to 2.68, and `verify` passed at 400 games with 2.70 (2.1% and 2.1%).
+The same check also passed with opponents at the top of the selection band (baseline ahead 45%: 2.0% false IMPROVEMENT, 2.1% false REVERT) and with equal-strength opponents (50%: 2.0% and 2.0%). The constants hardly depend on `MAX_GAMES`: calibration at 400, 600 and 800 games per mode gave 2.62 to 2.68. At the shipped 400 games, `verify` with 2.70 passed (2.0% false IMPROVEMENT and 2.1% false REVERT, 100,000 runs).
 
-To use another error limit, recalibrate. At 800 games the constants are about 2.4 for 5%, about 2.65 for 2.5%, and about 2.95 for 1% (rough values from small runs, not for use).
+To use another error limit, recalibrate. At 400 games the constant is about 2.43 for 5% and 2.70 for 2.5% (see the table above; rough values from calibration runs, not for use without `verify`).
 
 ### Seal bounds
 
@@ -329,7 +327,7 @@ The seal was tested three ways: the scalar code matches the vector simulation ga
 
 ### What "equal" means
 
-A mode that crosses neither boundary in 800 games has no detected difference. The dashboard chip `EQUAL` means exactly that. It is not a proof of equality. Use the tables in [What the games can detect](#what-the-games-can-detect) to see how large a difference the test could have found.
+A mode that crosses neither boundary in 400 games has no detected difference. The dashboard chip `EQUAL` means exactly that. It is not a proof of equality. Use the tables in [What the games can detect](#what-the-games-can-detect) to see how large a difference the test could have found.
 
 ### Calibration
 
