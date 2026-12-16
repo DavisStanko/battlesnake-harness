@@ -499,7 +499,7 @@ class DashboardReporter:
         self.modes = {
             m: {"mode": m, "games": 0, "max_games": max_games, "status": "queued",
                 "result": None, "reason": None, "wall_seconds": 0.0, "turns": 0,
-                "sum_d": 0.0, "mean_d": 0.0, "sd_d": 0.0, "z": None}
+                "started_at": None, "sum_d": 0.0, "mean_d": 0.0, "sd_d": 0.0, "z": None}
             for m in modes
         }
         self._var_sum = {m: 0.0 for m in modes}
@@ -531,6 +531,7 @@ class DashboardReporter:
 
     def start_mode(self, mode: str) -> None:
         self.modes[mode]["status"] = "running"
+        self.modes[mode]["started_at"] = time.time()
         self._post()
 
     def update_game(self, mode: str, monitor: Any, elapsed: float,
