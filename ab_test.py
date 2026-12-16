@@ -857,8 +857,6 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
                     help="run a base-vs-base throughput benchmark of N games/mode and exit")
     ap.add_argument("--dashboard-port", type=int, default=8888,
                     help="port for the live dashboard (default 8888)")
-    ap.add_argument("--no-dashboard", action="store_true",
-                    help="do not start/stream to the live dashboard")
     ap.add_argument("--seed", type=int, default=1)
     return ap.parse_args(argv)
 
@@ -880,12 +878,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         raise SystemExit("ERROR: --target is required (PARITY or IMPROVEMENT)")
     load_strategy_module(args.variant_module)
     print(f"A/B target={args.target} modes={modes} pool={args.pool}")
-    dashboard = None
-    if not args.no_dashboard:
-        try:
-            dashboard = ensure_dashboard_running(args.dashboard_port)
-        except Exception as exc:
-            print(f"  [!] dashboard unavailable: {exc}")
+    try:
+        dashboard = ensure_dashboard_running(args.dashboard_port)
+    except Exception as exc:
+        raise SystemExit(f"ERROR: live dashboard unavailable: {exc}")
+    if not dashboard.is_running():
+        raise SystemExit(f"ERROR: live dashboard unavailable at {dashboard.url}")
     result = run_ab_test(args.target, modes, pool_snakes, args.variant_module,
                          args.baseline_module, max_games=MAX_GAMES, seed=args.seed,
                          dashboard=dashboard, desc=args.desc)
