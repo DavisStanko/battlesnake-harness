@@ -559,6 +559,9 @@ class DashboardReporter:
                  games=res["games"], wall_seconds=round(mode_wall, 2), turns=res["turns"],
                  sum_d=round(res["sum_d"], 4))
         if m["games"] > 0:
+            # Sealed modes finish before the configured cap; show the decided game
+            # count as the denominator (e.g. 375 / 375, not 375 / 400).
+            m["max_games"] = m["games"]
             m["mean_d"] = round(res["sum_d"] / m["games"], 4)
         self._post()
 
