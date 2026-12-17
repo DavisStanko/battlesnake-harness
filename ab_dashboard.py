@@ -390,7 +390,7 @@ _HTML_TEMPLATE = """<!doctype html>
   <div class="header-stat-item" id="headerStatItemElapsed"><span class="header-stat-label">ELAPSED</span><strong class="header-stat-val" id="headerStatElapsed">--</strong></div>
   <div class="header-stat-item" id="headerStatItemLeft"><span class="header-stat-label">LEFT</span><strong class="header-stat-val" id="headerStatLeft">--</strong></div>
   <div class="header-stat-item" id="headerStatItemRate"><span class="header-stat-label">RATE</span><strong class="header-stat-val" id="headerStatRate">--</strong></div>
-  <div class="header-stat-item" id="headerStatItemThreads"><span class="header-stat-label">THREADS</span><strong class="header-stat-val" id="threadsCount">--</strong></div>
+  <div class="header-stat-item" id="headerStatItemThreads"><span class="header-stat-label">WORKERS</span><strong class="header-stat-val" id="threadsCount">--</strong></div>
 </div>
 <div class="stage-rail-card" id="pipelineCard">
   <div class="stage-rail-header">
@@ -548,7 +548,7 @@ function render(data){
   });
   renderTimerFields(data,snap);
   document.getElementById("headerProgressBar").style.width=(planned?Math.min(100,100*played/planned):0)+"%";
-  document.getElementById("threadsCount").textContent=(data.threads!=null?data.threads:"--");
+  document.getElementById("threadsCount").textContent=((data.workers!=null?data.workers:data.threads)!=null?(data.workers!=null?data.workers:data.threads):"--");
   const active=(data.modes||[]).find(m=>m.status==="running");
   if(active&&active.games>0&&active.wall_seconds>0){document.getElementById("headerStatRate").textContent=(active.games/active.wall_seconds*60).toFixed(1)+" games/min";}
   else{document.getElementById("headerStatRate").textContent="--";}

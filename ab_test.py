@@ -14,7 +14,7 @@ Execution model:
   * Pool snakes are the existing local pool implementations (local snake-zoo
     containers configured in pool_snakes.json).
   * Local moves (variant and baseline) go onto a shared work queue consumed by
-    one worker process per core; each move is computed with its full budget.
+    fixed 8 worker processes; each move is computed with its full budget.
   * Up to 8 games run in flight: at turn open a game fires both pool requests
     and queues both local moves; the turn resolves when both local moves are
     done and both pool replies have arrived. Resolving a turn immediately opens
@@ -61,6 +61,7 @@ HARNESS_TURN_LIMIT = 2000
 LOCAL_WAIT_S = 5.0
 MOVE_TIMEOUT_MS = 500
 MAX_CONCURRENT_GAMES = 8
+LOCAL_WORKERS = 8  # fixed local worker-process count (not configurable, not os.cpu_count)
 
 HEADERS = {"Content-Type": "application/json"}
 
@@ -142,10 +143,10 @@ def _pool_move(which: str, payload: Dict[str, Any], mode: str) -> Tuple[Optional
 
 
 class LocalMovePool:
-    """Shared local move work queue: one worker process per core pulling moves."""
+    """Shared local move work queue: fixed 8 worker processes pulling moves."""
 
-    def __init__(self, variant_spec: str, baseline_spec: str, workers: Optional[int] = None):
-        self.workers = max(1, workers if workers is not None else (os.cpu_count() or 1))
+    def __init__(self, variant_spec: str, baseline_spec: str):
+        self.workers = LOCAL_WORKERS
         ctx = mp.get_context("spawn")
         self._ex = cf.ProcessPoolExecutor(
             max_workers=self.workers, mp_context=ctx,
@@ -387,7 +388,7 @@ def simulate_game(mode: str, variant_spec: str, baseline_spec: str,
     t_game0 = time.perf_counter()
     own_pool = local_pool is None
     move_pool = local_pool if local_pool is not None else LocalMovePool(
-        variant_spec, baseline_spec, workers=2)
+        variant_spec, baseline_spec)
     pool_ex = cf.ThreadPoolExecutor(max_workers=2)
     try:
         while True:
@@ -518,7 +519,8 @@ class DashboardReporter:
             "started_at": self.start_time,
             "elapsed_seconds": round(time.time() - self.start_time, 1),
             "max_games": self.max_games,
-            "threads": MAX_CONCURRENT_GAMES,
+            "workers": LOCAL_WORKERS,
+            "threads": LOCAL_WORKERS,
             "modes": [dict(self.modes[m]) for m in self.order],
         }
 
@@ -675,7 +677,7 @@ def run_ab_test(target: str, modes: List[str], pool_snakes: List[PoolSnake],
     mode_results: List[Dict[str, Any]] = []
     verdict = None
     reporter = DashboardReporter(desc, target, modes, max_games, dashboard)
-    pool = LocalMovePool(variant_spec, baseline_spec, workers=os.cpu_count())
+    pool = LocalMovePool(variant_spec, baseline_spec)
     pool.warmup()
     try:
         for mode in modes:
@@ -709,7 +711,7 @@ def run_ab_test(target: str, modes: List[str], pool_snakes: List[PoolSnake],
 def benchmark(modes: List[str], pool_snakes: List[PoolSnake], baseline_spec: Any,
               games_per_mode: int, seed: int = 1) -> Dict[str, Any]:
     out: Dict[str, Any] = {}
-    pool = LocalMovePool(baseline_spec, baseline_spec, workers=os.cpu_count())
+    pool = LocalMovePool(baseline_spec, baseline_spec)
     pool.warmup()
     try:
         for mode in modes:
