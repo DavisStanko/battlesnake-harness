@@ -49,6 +49,7 @@ class TestThroughput(unittest.TestCase):
 
     def test_concurrent_games_is_eight(self):
         self.assertEqual(ab_test.MAX_CONCURRENT_GAMES, 8)
+        self.assertEqual(ab_test.LOCAL_WORKERS, 8)
         self.assertFalse(hasattr(ab_test, "Opponent"))
         self.assertFalse(hasattr(ab_test, "author_concurrency_cap"))
 
@@ -88,7 +89,7 @@ class TestThroughput(unittest.TestCase):
             os.unlink(bad.name)
 
     def test_local_move_pool_computes_moves(self):
-        pool = ab_test.LocalMovePool("example_snakes.baseline", "example_snakes.baseline", workers=2)
+        pool = ab_test.LocalMovePool("example_snakes.baseline", "example_snakes.baseline")
         try:
             pool.warmup()
             snakes = [
@@ -115,7 +116,7 @@ class TestThroughput(unittest.TestCase):
             pa = PoolSnake("pa", "PA", f"http://127.0.0.1:{port}")
             pb = PoolSnake("pb", "PB", f"http://127.0.0.1:{port}")
             pool = ab_test.LocalMovePool("example_snakes.baseline",
-                                         "example_snakes.baseline", workers=2)
+                                         "example_snakes.baseline")
             try:
                 gs = ab_test.simulate_game("constrictor", "example_snakes.baseline",
                                            "example_snakes.baseline", pa, pb, 1, 123,
