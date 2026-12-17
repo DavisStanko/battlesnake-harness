@@ -139,6 +139,8 @@ class TestDashboard(unittest.TestCase):
         self.assertFalse(fd.updates[-1]["running"])
         modes = {m["mode"]: m for m in fd.updates[-1]["modes"]}
         self.assertEqual(modes["constrictor"]["status"], "done")
+        self.assertEqual(modes["constrictor"]["games"], 30)
+        self.assertEqual(modes["constrictor"]["max_games"], 30)
 
     def test_server_client_update(self):
         state = dash.DashboardServerState()
