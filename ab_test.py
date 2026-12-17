@@ -14,7 +14,7 @@ Execution model:
   * Pool snakes are the existing local pool implementations (local snake-zoo
     containers configured in pool_snakes.json).
   * Local moves (variant and baseline) go onto a shared work queue consumed by
-    one worker process per core; each move is computed with its full budget.
+    fixed 8 worker processes; each move is computed with its full budget.
   * Up to 8 games run in flight: at turn open a game fires both pool requests
     and queues both local moves; the turn resolves when both local moves are
     done and both pool replies have arrived. Resolving a turn immediately opens

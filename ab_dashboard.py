@@ -548,7 +548,7 @@ function render(data){
   });
   renderTimerFields(data,snap);
   document.getElementById("headerProgressBar").style.width=(planned?Math.min(100,100*played/planned):0)+"%";
-  document.getElementById("threadsCount").textContent=(data.threads!=null?data.threads:"--");
+  document.getElementById("threadsCount").textContent=((data.workers!=null?data.workers:data.threads)!=null?(data.workers!=null?data.workers:data.threads):"--");
   const active=(data.modes||[]).find(m=>m.status==="running");
   if(active&&active.games>0&&active.wall_seconds>0){document.getElementById("headerStatRate").textContent=(active.games/active.wall_seconds*60).toFixed(1)+" games/min";}
   else{document.getElementById("headerStatRate").textContent="--";}
