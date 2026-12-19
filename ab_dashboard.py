@@ -8,8 +8,9 @@ ab_dashboard.py — Single-screen live dashboard for the three-mode harness.
 One stage, one Self-Play Matrix card with three rows (Constrictor, Royale, Standard).
 No pool card, no duel row. Chips: QUEUED / BETTER / WORSE / EQUAL.
 Header status: IDLE / RUNNING / WORSE / BETTER / EQUAL with the target chip.
-ETA is computed live from the active mode's pace: (games / elapsed) * games left.
-Blank when nothing is running.
+Total-run ETA covers the running mode (live pace: games / elapsed * games left)
+and queued modes (per-mode default seconds/game). Blank before a running mode
+has completed at least one game.
 """
 from __future__ import annotations
 
@@ -39,33 +40,58 @@ VERDICT_CHIP = {"KEEP": "BETTER", "REVERT": "WORSE", "PARITY": "EQUAL", "NOT_WOR
 
 
 # --------------------------------------------------------------------------- ETA
+DEFAULT_SECONDS_PER_GAME: Dict[str, float] = {
+    "constrictor": 1.2,
+    "royale": 4.8,
+    "standard": 23.0,
+}
+
+
 def calculate_eta(data: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    """ETA from each running mode's live pace: games / time * games left."""
+    """Total-run ETA: live pace for the running mode, per-mode defaults for queued."""
     data = data or {}
     default_max = int(data.get("max_games", 400) or 400)
     modes_by = {m.get("mode"): m for m in data.get("modes", []) if isinstance(m, dict)}
+    live_pace: Dict[str, float] = {}
+    for mode in MODES:
+        m = modes_by.get(mode, {})
+        if m.get("status") != "running":
+            continue
+        games = int(m.get("games", 0) or 0)
+        wall = m.get("wall_seconds")
+        if games > 0 and wall and wall > 0:
+            live_pace[mode] = float(wall) / games
+    if not live_pace:
+        return {"total_eta_seconds": None, "eta_available": False, "breakdown": []}
     breakdown: List[Dict[str, Any]] = []
     total = 0.0
     for mode in MODES:
         if mode not in modes_by:
             continue
         m = modes_by[mode]
-        if m.get("status") != "running":
+        if m.get("status") == "done":
             continue
         games = int(m.get("games", 0) or 0)
         max_games = int(m.get("max_games", default_max) or default_max)
         left = max(0, max_games - games)
-        wall = m.get("wall_seconds")
-        if games <= 0 or left <= 0 or not wall or wall <= 0:
+        if left <= 0:
             continue
-        rate = games / float(wall)
-        eta = left / rate
+        if mode in live_pace:
+            spg = live_pace[mode]
+            source = "live"
+        elif mode in DEFAULT_SECONDS_PER_GAME:
+            spg = DEFAULT_SECONDS_PER_GAME[mode]
+            source = "default"
+        else:
+            continue
+        eta = left * spg
         total += eta
         breakdown.append({
             "mode": mode,
             "games_left": left,
-            "games_per_second": round(rate, 4),
-            "seconds_per_game": round(float(wall) / games, 2),
+            "games_per_second": round(1.0 / spg, 4),
+            "seconds_per_game": round(spg, 2),
+            "rate_source": source,
             "eta_seconds": round(eta, 1),
         })
     available = bool(breakdown)
