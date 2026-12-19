@@ -16,7 +16,7 @@ Statistically rigorous A/B testing harness and in-process simulation engine for 
 - **Sequential testing with a moving boundary.** Results are checked after every game from game 30. The evidence bar starts very high and falls smoothly to one final threshold at game 400. See [Statistics](#statistics).
 - **Target-driven questions.** Every run declares a target (IMPROVEMENT or PARITY). The target decides which question each mode asks.
 - **Early exit that never changes a verdict.** A proven seal stops a mode when no future game can change whether the run is KEEP or rejected.
-- **Live web dashboard** with live ETA for the running mode.
+- **Live web dashboard** with total-run ETA across running and queued modes.
 
 ## Statistical soundness: reference for agents and reviewers
 
@@ -426,7 +426,7 @@ python ab_dashboard.py --port 8888
 - **Standardized Chip Taxonomy:**
   - **Individual Rows & Stage Rail:** Strictly `QUEUED` (neutral grey), `WORSE` (red), `BETTER` (green), and `EQUAL` (amber/yellow). `EQUAL` means "no difference detected", not "proven equal".
   - **Header Status Badge:** Displays the overall run status: `IDLE`, `RUNNING`, `WORSE`, `BETTER`, or `EQUAL` alongside the target chip (`🎯 PARITY`, `🎯 IMPROVEMENT`, etc.).
-- **Live ETA:** Computed from the running mode's pace as `games / elapsed * games left`. Blank when nothing is running.
+- **Total Run ETA:** The running mode uses live pace (`games / elapsed * games left`); queued modes use per-mode default seconds per game (Constrictor 1.2, Royale 4.8, Standard 23.0). Blank before a running mode completes its first game.
 
 ## Strategy Interface
 
