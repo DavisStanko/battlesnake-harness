@@ -575,9 +575,11 @@ def run_mode(mode: str, pool_snakes: List[PoolSnake], variant_spec: Any, baselin
              target: str, saw_improvement: bool, max_games: int = MAX_GAMES,
              rng: Optional[random.Random] = None,
              local_pool: Optional[LocalMovePool] = None,
-             progress_cb: Optional[Any] = None) -> Dict[str, Any]:
+             progress_cb: Optional[Any] = None,
+             is_last_mode: bool = False) -> Dict[str, Any]:
     rng = rng or random.Random()
-    monitor = dec.ModeMonitor(target, saw_improvement=saw_improvement, max_games=max_games)
+    monitor = dec.ModeMonitor(target, saw_improvement=saw_improvement, max_games=max_games,
+                              is_last_mode=is_last_mode)
     t_mode0 = time.perf_counter()
     inflight: Dict[Any, int] = {}
     results_buffer: Dict[int, Optional[GameStats]] = {}
@@ -683,7 +685,7 @@ def run_ab_test(target: str, modes: List[str], pool_snakes: List[PoolSnake],
     pool = LocalMovePool(variant_spec, baseline_spec)
     pool.warmup()
     try:
-        for mode in modes:
+        for mode_idx, mode in enumerate(modes):
             reporter.start_mode(mode)
             t_mode0 = time.perf_counter()
 
@@ -692,7 +694,8 @@ def run_ab_test(target: str, modes: List[str], pool_snakes: List[PoolSnake],
 
             res = run_mode(mode, pool_snakes, variant_spec, baseline_spec,
                            target, saw, max_games=max_games, rng=random.Random(seed),
-                           local_pool=pool, progress_cb=cb)
+                           local_pool=pool, progress_cb=cb,
+                           is_last_mode=(mode_idx == len(modes) - 1))
             mode_wall = time.perf_counter() - t_mode0
             mode_results.append(res)
             print(f"[{mode}] {res['result']} — {res['reason']} "

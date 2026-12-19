@@ -71,6 +71,41 @@ class TestDecision(unittest.TestCase):
         self.assertEqual(res["verdict"], "REVERT")
         self.assertEqual(res["mode"], "constrictor")
 
+    def test_last_improvement_mode_seals_when_improvement_impossible(self):
+        # At game 380: S=-30, ssdev~378 -> BETTER impossible, WORSE still possible.
+        vals = []
+        for _ in range(175):
+            vals.extend((1.0, -1.0))
+        vals.extend([-1.0] * 30)
+        last = dec.ModeMonitor("IMPROVEMENT", saw_improvement=False,
+                               is_last_mode=True)
+        res = None
+        n = 0
+        for d in vals:
+            n += 1
+            res = last.update(d)
+            if res is not None:
+                break
+        self.assertIsNotNone(res)
+        self.assertEqual(res[0], "PARITY")
+        self.assertIn("no improvement crossing possible", res[1])
+        self.assertLess(n, 400)
+
+        # The same state in a non-last mode still needs both boundaries closed.
+        non_last = dec.ModeMonitor("IMPROVEMENT", saw_improvement=False,
+                                   is_last_mode=False)
+        for d in vals:
+            self.assertIsNone(non_last.update(d))
+
+    def test_run_ab_test_passes_last_mode_flag(self):
+        vals = []
+        for _ in range(175):
+            vals.extend((1.0, -1.0))
+        vals.extend([-1.0] * 30)
+        res = dec.run_ab_test("IMPROVEMENT", lambda mode: iter(vals), modes=["standard"])
+        self.assertEqual(res["verdict"], "PARITY")
+        self.assertLess(res["games"], 400)
+
 
 if __name__ == "__main__":
     unittest.main()

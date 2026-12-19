@@ -15,7 +15,7 @@ Statistically rigorous A/B testing harness and in-process simulation engine for 
 - **Stated error rates.** For a variant that is identical to the baseline, a run gives a false IMPROVEMENT at most 2.5% of the time and a false REVERT at most 2.5% of the time. See [Goals and guarantees](#goals-and-guarantees).
 - **Sequential testing with a moving boundary.** Results are checked after every game from game 30. The evidence bar starts very high and falls smoothly to one final threshold at game 400. See [Statistics](#statistics).
 - **Target-driven questions.** Every run declares a target (IMPROVEMENT or PARITY). The target decides which question each mode asks.
-- **Early exit that never changes a verdict.** A proven seal stops a mode when no future game can change what the run needs.
+- **Early exit that never changes a verdict.** A proven seal stops a mode when no future game can change whether the run is KEEP or rejected.
 - **Live web dashboard** with live ETA for the running mode.
 
 ## Statistical soundness: reference for agents and reviewers
@@ -244,10 +244,11 @@ There is one stage. It plays the three modes in order: Constrictor 4P, Royale 4P
 
 ### Verdict Sealing (Early Exit)
 
-A mode stops as soon as no completion of its remaining games can cross a boundary that still matters for the run. This rule never changes a verdict. It only saves games.
+A mode stops as soon as no completion of its remaining games can cross a boundary that still matters for the run decision. This rule never changes whether the run is KEEP or rejected. It only saves games.
 
 - **"Better or worse?" modes:** stop when neither boundary can be crossed (mode is PARITY).
 - **"Worse or not?" modes:** stop when the WORSE boundary can no longer be crossed (mode is not worse). The mode may still have finished better. That does not matter for the run.
+- **Final mode of an IMPROVEMENT run with no earlier KEEP:** stop once the BETTER boundary can no longer be crossed. PARITY and REVERT both reject an IMPROVEMENT target, so the run's KEEP/reject decision is already fixed even if the mode could still cross WORSE.
 
 The seal uses proven bounds, not estimates. See [Seal bounds](#seal-bounds).
 
@@ -323,7 +324,9 @@ no BETTER crossing possible  when   S_n + (N-n)*hi - K_better * sqrt(SSdev_n / (
 
 `SSdev_n` is the sum of squared deviations of the games so far. Adding games never lowers it, so the future standard deviation is at least `sqrt(SSdev_n / (n' - 1))`. Both sides are monotone in `n'`, so checking `n' = N` covers every later game.
 
-The seal was tested three ways: the scalar code matches the vector simulation game for game (0 of 1,200 runs differ), the seal changed no verdict in 8,000 simulated runs, and no hostile completion crossed a boundary after a seal (5,656 sealed prefixes).
+For the final mode of an IMPROVEMENT run with no earlier KEEP, sealing uses the "no BETTER crossing possible" bound: once improvement is impossible, PARITY and REVERT are both rejections, so the run outcome (KEEP vs rejected) cannot change.
+
+The seal was tested three ways: the scalar code matches the vector simulation game for game (0 of 1,200 runs differ), the seal changed no KEEP/reject decision in 8,000 simulated runs, and no hostile completion crossed a still-relevant boundary after a seal (6,453 sealed prefixes, 0 violations).
 
 ### What "equal" means
 

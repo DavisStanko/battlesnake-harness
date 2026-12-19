@@ -81,6 +81,33 @@ class TestScheduler(unittest.TestCase):
         self.assertEqual(res["result"], "KEEP")
         self.assertLess(res["games"], 60)
 
+    def test_last_improvement_mode_seals_when_improvement_impossible(self):
+        pool = _pool(2)
+        vals = []
+        for _ in range(175):
+            vals.extend((1.0, -1.0))
+        vals.extend([-1.0] * 50)
+
+        def fake(mode, v, bl, a, b, gnum, seed, local_pool=None):
+            gs = GameStats()
+            gs.turns = 1
+            gs.d = vals[gnum - 1]
+            return gs
+
+        with mock.patch.object(ab_test, "simulate_game", side_effect=fake):
+            res = ab_test.run_mode("standard", pool, None, None, "IMPROVEMENT", False,
+                                   max_games=400, is_last_mode=True)
+        self.assertEqual(res["result"], "PARITY")
+        self.assertIn("no improvement crossing possible", res["reason"])
+        self.assertLess(res["games"], 400)
+
+        with mock.patch.object(ab_test, "simulate_game", side_effect=fake):
+            res2 = ab_test.run_mode("standard", pool, None, None, "IMPROVEMENT", False,
+                                    max_games=400, is_last_mode=False)
+        self.assertEqual(res2["result"], "PARITY")
+        self.assertNotIn("no improvement crossing possible", res2["reason"])
+        self.assertGreater(res2["games"], res["games"])
+
 
 if __name__ == "__main__":
     unittest.main()
