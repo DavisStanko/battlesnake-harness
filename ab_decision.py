@@ -24,8 +24,11 @@ RUN LOGIC
 
 SEAL (early exit that never changes a verdict)
   A mode stops early when no completion of its remaining games can cross a boundary that still
-  matters. Proven with the value range and the fact that the sum of squared deviations never
-  decreases when games are added.
+  matters for the run decision. In the final mode of an IMPROVEMENT run with no earlier KEEP, once
+  the BETTER boundary can no longer be crossed the run can no longer KEEP, so the mode seals even
+  if WORSE could still be crossed: PARITY and REVERT both reject an IMPROVEMENT target. Proven
+  with the value range and the fact that the sum of squared deviations never decreases when
+  games are added.
 
 CONSTANTS come from `ab_calibrate.py calibrate` / `grid` and are verified with `verify`.
 Do not edit them by hand.
@@ -116,12 +119,14 @@ class ModeMonitor:
 
     def __init__(self, target: str, c_better: float = C_BETTER, c_worse: float = C_WORSE,
                  max_games: int = MAX_GAMES, min_games: int = MIN_GAMES,
-                 saw_improvement: bool = False, use_seal: bool = True):
+                 saw_improvement: bool = False, use_seal: bool = True,
+                 is_last_mode: bool = False):
         self.target = target.upper()
         self.c_better, self.c_worse = c_better, c_worse
         self.max_games, self.min_games = max_games, min_games
         self.saw_improvement = saw_improvement
         self.use_seal = use_seal
+        self.is_last_mode = is_last_mode
         self.n = 0
         self.s = 0.0
         self.ss = 0.0
@@ -153,6 +158,11 @@ class ModeMonitor:
                 return "PARITY", f"sealed at game {n}: no crossing possible"
             if nw and not self.needs_better:
                 return "NOT_WORSE", f"sealed at game {n}: no worse crossing possible"
+            if self.needs_better and self.is_last_mode and nb:
+                # Last mode with no earlier KEEP: if BETTER can no longer be
+                # crossed, the run cannot KEEP regardless of WORSE. PARITY and
+                # REVERT both reject an IMPROVEMENT target.
+                return "PARITY", f"sealed at game {n}: no improvement crossing possible"
         return None
 
 
@@ -165,8 +175,9 @@ def run_ab_test(target: str, source: Callable[[str], Iterable[float]],
     saw = False
     total = 0
     results: Dict[str, str] = {}
-    for mode in modes:
-        mon = ModeMonitor(target, c_better, c_worse, max_games, saw_improvement=saw, use_seal=use_seal)
+    for mode_idx, mode in enumerate(modes):
+        mon = ModeMonitor(target, c_better, c_worse, max_games, saw_improvement=saw,
+                          use_seal=use_seal, is_last_mode=(mode_idx == len(modes) - 1))
         it = iter(source(mode))
         res = None
         while res is None:

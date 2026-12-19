@@ -143,7 +143,7 @@ class Paths:
         out = np.where(ib < iw, 1, np.where(iw < ib, -1, 0))
         return out, np.minimum(ib, iw)
 
-    def seal_idx(self, cb, cw, need_better):
+    def seal_idx(self, cb, cw, need_better, is_last_mode=False):
         N = self.N
         r = N - self.n_vec
         kb, kw = ab.barrier(cb, N), ab.barrier(cw, N)
@@ -151,6 +151,8 @@ class Paths:
         no_worse = self.S + r * ab.D_LO + kw * s_lb > 0.0
         no_better = self.S + r * ab.D_HI - kb * s_lb < 0.0
         sealed = (no_worse & (no_better | ~need_better[:, None])).copy()
+        if is_last_mode:
+            sealed |= no_better & need_better[:, None]
         sealed[:, -1] = False
         return np.where(sealed.any(1), sealed.argmax(1), self.L)
 
@@ -175,15 +177,15 @@ def evaluate(world, cb, cw, target="IMPROVEMENT", use_seal=False):
     saw = np.zeros(R, bool)
     outs, stops = [], []
     viol = 0
-    for m in MODES:
+    for mode_idx, m in enumerate(MODES):
         P = world[m]
         out, ic = P.first_cross(cb, cw)
         idx = ic
         if use_seal:
             need = (~saw) if target == "IMPROVEMENT" else np.zeros(R, bool)
-            isl = P.seal_idx(cb, cw, need)
+            isl = P.seal_idx(cb, cw, need, is_last_mode=(mode_idx == len(MODES) - 1))
             sf = isl < ic
-            viol += int(((out == -1) & sf).sum() + ((out == 1) & sf & need).sum())
+            viol += int(((out == -1) & sf & ~need).sum() + ((out == 1) & sf & need).sum())
             out = np.where(sf, 0, out)
             idx = np.minimum(ic, isl)
         saw = saw | (out == 1)
@@ -267,8 +269,13 @@ def selftest(R=300, seed=5):
     for target in ("IMPROVEMENT", "PARITY"):
         a = evaluate(w2, cb, cw, target, use_seal=False)
         b = evaluate(w2, cb, cw, target, use_seal=True)
-        diff = int((a["revert"] != b["revert"]).sum() + (a["keep"] != b["keep"]).sum())
-        print(f"seal neutrality   target={target:11s} verdict differences {diff}/4000   seal violations {b['viol']}"
+        if target == "IMPROVEMENT":
+            # Both REVERT and PARITY reject an IMPROVEMENT run; only KEEP vs
+            # rejected is part of the run decision.
+            diff = int((a["keep"] != b["keep"]).sum())
+        else:
+            diff = int((a["revert"] != b["revert"]).sum())
+        print(f"seal neutrality   target={target:11s} decision differences {diff}/4000   seal violations {b['viol']}"
               f"   games {a['games'].mean():.0f} -> {b['games'].mean():.0f}")
     adversarial_test()
     print("placement points helper:", end=" ")
