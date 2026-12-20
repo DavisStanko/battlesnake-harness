@@ -157,7 +157,7 @@ Table for a null run, 200 turns per game, 8 cores (replace with measured numbers
 | 250 ms | 3.9 h |
 | 500 ms (worst case) | 7.8 h |
 
-Local moves run on a shared work queue consumed by a fixed 8 worker processes (not os.cpu_count); up to 8 games run in flight.
+Local moves run on a shared work queue consumed by a fixed 6 worker processes (not os.cpu_count); up to 6 games run in flight.
 
 What changing `MAX_GAMES` costs (one mode changes, the other two do not; constants calibrated and verified for each row; model estimates):
 
@@ -382,7 +382,7 @@ Moderate rungs (0.1 to 0.2 points) cannot be checked with a few runs. Their dete
 
 The harness runs the variant and baseline inside parallel local worker processes, avoiding HTTP round-trips, JSON serialization, and socket overhead for the local snakes. Pool snakes are local snake-zoo containers reached over local HTTP asynchronously.
 
-- **Python Strategies (First-Class)**: Direct in-process import exposing `choose_move(game_state, wrap, constrictor) -> str` (or standard `move(game_state)`), computed on a shared work queue with a fixed 8 worker processes.
+- **Python Strategies (First-Class)**: Direct in-process import exposing `choose_move(game_state, wrap, constrictor) -> str` (or standard `move(game_state)`), computed on a shared work queue with a fixed 6 worker processes.
 - **Non-Python Strategies (Go, TypeScript, Rust, etc.)**: The local pool snakes are non-Python containers reached over local HTTP; their move computation is negligible next to local minimax compute.
 
 ## Quick Start

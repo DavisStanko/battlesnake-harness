@@ -14,8 +14,8 @@ Execution model:
   * Pool snakes are the existing local pool implementations (local snake-zoo
     containers configured in pool_snakes.json).
   * Local moves (variant and baseline) go onto a shared work queue consumed by
-    fixed 8 worker processes; each move is computed with its full budget.
-  * Up to 8 games run in flight: at turn open a game fires both pool requests
+    fixed 6 worker processes; each move is computed with its full budget.
+  * Up to 6 games run in flight: at turn open a game fires both pool requests
     and queues both local moves; the turn resolves when both local moves are
     done and both pool replies have arrived. Resolving a turn immediately opens
     that game's next turn.
@@ -60,8 +60,8 @@ W = H = 11
 HARNESS_TURN_LIMIT = 2000
 LOCAL_WAIT_S = 5.0
 MOVE_TIMEOUT_MS = 500
-MAX_CONCURRENT_GAMES = 8
-LOCAL_WORKERS = 8  # fixed local worker-process count (not configurable, not os.cpu_count)
+MAX_CONCURRENT_GAMES = 6
+LOCAL_WORKERS = 6  # fixed local worker-process count (not configurable, not os.cpu_count)
 
 HEADERS = {"Content-Type": "application/json"}
 
@@ -143,7 +143,7 @@ def _pool_move(which: str, payload: Dict[str, Any], mode: str) -> Tuple[Optional
 
 
 class LocalMovePool:
-    """Shared local move work queue: fixed 8 worker processes pulling moves."""
+    """Shared local move work queue: fixed 6 worker processes pulling moves."""
 
     def __init__(self, variant_spec: str, baseline_spec: str):
         self.workers = LOCAL_WORKERS

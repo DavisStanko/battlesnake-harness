@@ -47,9 +47,9 @@ class TestThroughput(unittest.TestCase):
         self.assertFalse(ab_test.both_locals_dead(
             alive_both_pool + [{"id": "baseline_baseline"}], role_of))
 
-    def test_concurrent_games_is_eight(self):
-        self.assertEqual(ab_test.MAX_CONCURRENT_GAMES, 8)
-        self.assertEqual(ab_test.LOCAL_WORKERS, 8)
+    def test_concurrent_games_is_six(self):
+        self.assertEqual(ab_test.MAX_CONCURRENT_GAMES, 6)
+        self.assertEqual(ab_test.LOCAL_WORKERS, 6)
         self.assertFalse(hasattr(ab_test, "Opponent"))
         self.assertFalse(hasattr(ab_test, "author_concurrency_cap"))
 
