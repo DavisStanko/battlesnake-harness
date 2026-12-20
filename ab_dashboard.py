@@ -111,12 +111,20 @@ def mode_chip(mode_state: Optional[Dict[str, Any]]) -> str:
 def header_status(data: Optional[Dict[str, Any]]) -> str:
     if not data:
         return "IDLE"
+    modes = data.get("modes", [])
+    has_better = any(isinstance(m, dict) and mode_chip(m) == "BETTER" for m in modes)
+    has_worse = any(isinstance(m, dict) and mode_chip(m) == "WORSE" for m in modes)
     verdict = data.get("verdict")
     if verdict:
-        return VERDICT_CHIP.get(verdict, "IDLE")
-    for m in data.get("modes", []):
-        if isinstance(m, dict) and mode_chip(m) == "WORSE":
+        if verdict == "REVERT":
             return "WORSE"
+        if has_better:
+            return "BETTER"
+        if has_worse:
+            return "WORSE"
+        return VERDICT_CHIP.get(verdict, "IDLE")
+    if has_worse:
+        return "WORSE"
     if data.get("running"):
         return "RUNNING"
     return "IDLE"

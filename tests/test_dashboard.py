@@ -104,6 +104,24 @@ class TestDashboard(unittest.TestCase):
         self.assertEqual(st3["header_status"], "EQUAL")
         self.assertTrue(all(m["chip"] == "EQUAL" for m in st3["modes"]))
 
+        st4 = dash.build_api_data({"target": "PARITY", "verdict": "PARITY",
+                                   "running": False, "modes": [
+                                       {"mode": "constrictor", "result": "NOT_WORSE"},
+                                       {"mode": "royale", "result": "KEEP"},
+                                       {"mode": "standard", "result": "PARITY"},
+                                   ]})
+        self.assertEqual(st4["header_status"], "BETTER")
+        chips4 = {m["mode"]: m["chip"] for m in st4["modes"]}
+        self.assertEqual(chips4["royale"], "BETTER")
+
+        st5 = dash.build_api_data({"target": "PARITY", "verdict": "REVERT",
+                                   "running": False, "modes": [
+                                       {"mode": "constrictor", "result": "KEEP"},
+                                       {"mode": "royale", "result": "REVERT"},
+                                       {"mode": "standard", "result": None},
+                                   ]})
+        self.assertEqual(st5["header_status"], "WORSE")
+
     def test_build_api_data_always_has_three_modes_in_order(self):
         data = dash.build_api_data({"modes": []})
         self.assertEqual([m["mode"] for m in data["modes"]], dash.MODES)
