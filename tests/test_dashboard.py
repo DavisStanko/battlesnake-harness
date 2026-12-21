@@ -33,17 +33,60 @@ class TestDashboard(unittest.TestCase):
         self.assertAlmostEqual(breakdown["royale"]["games_per_second"], 0.1, places=4)
         self.assertAlmostEqual(breakdown["royale"]["seconds_per_game"], 10.0, places=2)
         self.assertAlmostEqual(breakdown["royale"]["eta_seconds"], 600.0, places=1)
-        # Queued standard uses its per-mode default rate.
-        self.assertEqual(breakdown["standard"]["rate_source"], "default")
+        # Queued standard is scaled from live royale pace by mode cost ratio.
+        std_spg = 10.0 * (dash.MODE_RELATIVE_COST["standard"] /
+                          dash.MODE_RELATIVE_COST["royale"])
+        self.assertEqual(breakdown["standard"]["rate_source"], "scaled")
         self.assertAlmostEqual(
-            breakdown["standard"]["seconds_per_game"],
-            dash.DEFAULT_SECONDS_PER_GAME["standard"], places=2)
+            breakdown["standard"]["seconds_per_game"], std_spg, places=2)
         self.assertAlmostEqual(
-            breakdown["standard"]["eta_seconds"],
-            100 * dash.DEFAULT_SECONDS_PER_GAME["standard"], places=1)
+            breakdown["standard"]["eta_seconds"], 100 * std_spg, places=1)
         self.assertAlmostEqual(
-            eta["total_eta_seconds"],
-            600.0 + 100 * dash.DEFAULT_SECONDS_PER_GAME["standard"], places=1)
+            eta["total_eta_seconds"], 600.0 + 100 * std_spg, places=1)
+        self.assertTrue(eta["eta_available"])
+
+    def test_eta_scales_queued_modes_from_running_constrictor(self):
+        data = {
+            "max_games": 100,
+            "modes": [
+                {"mode": "constrictor", "games": 10, "max_games": 100,
+                 "status": "running", "wall_seconds": 20.0},
+                {"mode": "royale", "games": 0, "max_games": 100, "status": "queued"},
+                {"mode": "standard", "games": 0, "max_games": 100, "status": "queued"},
+            ],
+        }
+        eta = dash.calculate_eta(data)
+        breakdown = {b["mode"]: b for b in eta["breakdown"]}
+        self.assertEqual(breakdown["constrictor"]["rate_source"], "live")
+        self.assertAlmostEqual(breakdown["constrictor"]["seconds_per_game"], 2.0, places=2)
+        self.assertEqual(breakdown["royale"]["rate_source"], "scaled")
+        self.assertAlmostEqual(
+            breakdown["royale"]["seconds_per_game"], 2.0 * dash.MODE_RELATIVE_COST["royale"], places=2)
+        self.assertEqual(breakdown["standard"]["rate_source"], "scaled")
+        self.assertAlmostEqual(
+            breakdown["standard"]["seconds_per_game"], 2.0 * dash.MODE_RELATIVE_COST["standard"], places=2)
+        expected = (90 * 2.0 + 100 * 2.0 * dash.MODE_RELATIVE_COST["royale"]
+                    + 100 * 2.0 * dash.MODE_RELATIVE_COST["standard"])
+        self.assertAlmostEqual(eta["total_eta_seconds"], expected, places=1)
+
+    def test_eta_uses_completed_mode_anchor_before_next_mode_has_games(self):
+        data = {
+            "max_games": 100,
+            "modes": [
+                {"mode": "constrictor", "games": 100, "max_games": 100,
+                 "status": "done", "result": "PARITY", "wall_seconds": 200.0},
+                {"mode": "royale", "games": 0, "max_games": 100,
+                 "status": "running", "wall_seconds": 0.0},
+                {"mode": "standard", "games": 0, "max_games": 100, "status": "queued"},
+            ],
+        }
+        eta = dash.calculate_eta(data)
+        breakdown = {b["mode"]: b for b in eta["breakdown"]}
+        self.assertEqual(breakdown["royale"]["rate_source"], "scaled")
+        self.assertAlmostEqual(
+            breakdown["royale"]["seconds_per_game"], 2.0 * dash.MODE_RELATIVE_COST["royale"], places=2)
+        self.assertAlmostEqual(
+            breakdown["standard"]["seconds_per_game"], 2.0 * dash.MODE_RELATIVE_COST["standard"], places=2)
         self.assertTrue(eta["eta_available"])
 
     def test_eta_blank_when_nothing_running(self):
@@ -193,9 +236,12 @@ class TestDashboard(unittest.TestCase):
                 data = json.loads(resp.read().decode())
             self.assertEqual(data["header_status"], "RUNNING")
             self.assertEqual([m["mode"] for m in data["modes"]], dash.MODES)
-            expected = (795 * 4.0 / 5.0
-                        + 800 * dash.DEFAULT_SECONDS_PER_GAME["royale"]
-                        + 800 * dash.DEFAULT_SECONDS_PER_GAME["standard"])
+            live_con = 4.0 / 5.0
+            expected = (795 * live_con
+                        + 800 * live_con * (dash.MODE_RELATIVE_COST["royale"] /
+                                            dash.MODE_RELATIVE_COST["constrictor"])
+                        + 800 * live_con * (dash.MODE_RELATIVE_COST["standard"] /
+                                            dash.MODE_RELATIVE_COST["constrictor"]))
             self.assertAlmostEqual(data["eta"]["total_eta_seconds"], expected, places=1)
             with urllib.request.urlopen(
                     urllib.request.Request(f"http://127.0.0.1:{port}/favicon.svg"),
