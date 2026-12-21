@@ -426,7 +426,7 @@ python ab_dashboard.py --port 8888
 - **Standardized Chip Taxonomy:**
   - **Individual Rows & Stage Rail:** Strictly `QUEUED` (neutral grey), `WORSE` (red), `BETTER` (green), and `EQUAL` (amber/yellow). `EQUAL` means "no difference detected", not "proven equal".
   - **Header Status Badge:** Displays the overall run status: `IDLE`, `RUNNING`, `WORSE`, `BETTER`, or `EQUAL` alongside the target chip (`🎯 PARITY`, `🎯 IMPROVEMENT`, etc.).
-- **Total Run ETA:** The running mode uses live pace (`games / elapsed * games left`); queued modes use per-mode default seconds per game (Constrictor 1.2, Royale 4.8, Standard 23.0). Blank before a running mode completes its first game.
+- **Total Run ETA:** The running mode uses live pace (`games / elapsed * games left`). Queued or not-yet-measured modes are scaled from the current live pace (or the last completed mode while the next mode has no games yet) using rough relative per-game costs: Constrictor 1x, Royale 3.4x, Standard 15x. Blank until some active or completed mode has measured pace.
 
 ## Strategy Interface
 

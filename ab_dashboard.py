@@ -8,9 +8,10 @@ ab_dashboard.py — Single-screen live dashboard for the three-mode harness.
 One stage, one Self-Play Matrix card with three rows (Constrictor, Royale, Standard).
 No pool card, no duel row. Chips: QUEUED / BETTER / WORSE / EQUAL.
 Header status: IDLE / RUNNING / WORSE / BETTER / EQUAL with the target chip.
-Total-run ETA covers the running mode (live pace: games / elapsed * games left)
-and queued modes (per-mode default seconds/game). Blank before a running mode
-has completed at least one game.
+Total-run ETA uses live pace (games / elapsed * games left) for the running mode
+when it has completed at least one game. Unmeasured modes are scaled from the
+current live pace with rough relative per-game costs (Constrictor 1x, Royale
+3.4x, Standard 15x). Blank until some active/completed mode has measured pace.
 """
 from __future__ import annotations
 
@@ -40,29 +41,54 @@ VERDICT_CHIP = {"KEEP": "BETTER", "REVERT": "WORSE", "PARITY": "EQUAL", "NOT_WOR
 
 
 # --------------------------------------------------------------------------- ETA
-DEFAULT_SECONDS_PER_GAME: Dict[str, float] = {
-    "constrictor": 1.2,
-    "royale": 4.8,
-    "standard": 23.0,
+# Rough relative wall-clock cost per game by mode, normalized to Constrictor.
+# Actual speed scales with CPU/worker count, so ETA uses measured live pace and
+# only uses these ratios to translate between modes.
+MODE_RELATIVE_COST: Dict[str, float] = {
+    "constrictor": 1.0,
+    "royale": 3.4,
+    "standard": 15.0,
 }
 
 
 def calculate_eta(data: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    """Total-run ETA: live pace for the running mode, per-mode defaults for queued."""
+    """Total-run ETA scaled from measured live pace using mode cost ratios."""
     data = data or {}
     default_max = int(data.get("max_games", 400) or 400)
     modes_by = {m.get("mode"): m for m in data.get("modes", []) if isinstance(m, dict)}
-    live_pace: Dict[str, float] = {}
+    running_modes = [
+        mode for mode in MODES
+        if modes_by.get(mode, {}).get("status") == "running"
+    ]
+    if not running_modes:
+        return {"total_eta_seconds": None, "eta_available": False, "breakdown": []}
+
+    measured_pace: Dict[str, float] = {}
     for mode in MODES:
         m = modes_by.get(mode, {})
-        if m.get("status") != "running":
+        status = m.get("status")
+        if status not in ("running", "done"):
             continue
         games = int(m.get("games", 0) or 0)
         wall = m.get("wall_seconds")
         if games > 0 and wall and wall > 0:
-            live_pace[mode] = float(wall) / games
-    if not live_pace:
+            measured_pace[mode] = float(wall) / games
+
+    anchor_mode: Optional[str] = None
+    for mode in running_modes:
+        if mode in measured_pace:
+            anchor_mode = mode
+            break
+    if anchor_mode is None:
+        for mode in MODES:
+            if modes_by.get(mode, {}).get("status") == "done" and mode in measured_pace:
+                anchor_mode = mode
+                break
+    if anchor_mode is None or anchor_mode not in MODE_RELATIVE_COST:
         return {"total_eta_seconds": None, "eta_available": False, "breakdown": []}
+    anchor_spg = measured_pace[anchor_mode]
+    anchor_cost = MODE_RELATIVE_COST[anchor_mode]
+
     breakdown: List[Dict[str, Any]] = []
     total = 0.0
     for mode in MODES:
@@ -76,12 +102,12 @@ def calculate_eta(data: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         left = max(0, max_games - games)
         if left <= 0:
             continue
-        if mode in live_pace:
-            spg = live_pace[mode]
+        if mode in measured_pace and m.get("status") == "running":
+            spg = measured_pace[mode]
             source = "live"
-        elif mode in DEFAULT_SECONDS_PER_GAME:
-            spg = DEFAULT_SECONDS_PER_GAME[mode]
-            source = "default"
+        elif mode in MODE_RELATIVE_COST:
+            spg = anchor_spg * (MODE_RELATIVE_COST[mode] / anchor_cost)
+            source = "scaled"
         else:
             continue
         eta = left * spg
