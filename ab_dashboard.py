@@ -5,8 +5,9 @@
 """
 ab_dashboard.py — Single-screen live dashboard for the three-mode harness.
 
-One stage, one Self-Play Matrix card with three rows (Constrictor, Royale, Standard).
-No pool card, no duel row. Chips: QUEUED / BETTER / WORSE / EQUAL.
+One stage, one Validation Pipeline card showing the modes selected for the run
+(Constrictor, Royale, Standard; all three when no subset is supplied).
+No pool card, no duel row. Chips: RUNNING / QUEUED / BETTER / WORSE / EQUAL.
 Header status: IDLE / RUNNING / WORSE / BETTER / EQUAL with the target chip.
 Total-run ETA uses live pace (games / elapsed * games left) for the running mode
 when it has completed at least one game. Unmeasured modes are scaled from the
@@ -130,8 +131,13 @@ def calculate_eta(data: Optional[Dict[str, Any]]) -> Dict[str, Any]:
 
 # --------------------------------------------------------------------------- chips / state
 def mode_chip(mode_state: Optional[Dict[str, Any]]) -> str:
-    result = (mode_state or {}).get("result")
-    return VERDICT_CHIP.get(result, "QUEUED")
+    state = mode_state or {}
+    result = state.get("result")
+    if result:
+        return VERDICT_CHIP.get(result, "QUEUED")
+    if state.get("status") == "running":
+        return "RUNNING"
+    return "QUEUED"
 
 
 def header_status(data: Optional[Dict[str, Any]]) -> str:
@@ -164,9 +170,15 @@ def build_api_data(state: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     data.setdefault("running", False)
     data.setdefault("max_games", 400)
     data.pop("any_worse", None)
-    provided = {m.get("mode"): m for m in data.get("modes", []) if isinstance(m, dict)}
+    raw_modes = data.get("modes", [])
+    provided = {
+        m.get("mode"): m
+        for m in raw_modes
+        if isinstance(m, dict) and m.get("mode") in MODE_LABELS
+    }
+    selected = [mode for mode in MODES if mode in provided] if provided else list(MODES)
     modes: List[Dict[str, Any]] = []
-    for mode in MODES:
+    for mode in selected:
         m = dict(provided.get(mode, {}))
         m.setdefault("mode", mode)
         m.setdefault("label", MODE_LABELS[mode])
@@ -419,6 +431,7 @@ _HTML_TEMPLATE = """<!doctype html>
   .status-chip { display: inline-flex; align-items: center; justify-content: center; min-width: 72px; padding: 0.22rem 0.6rem;
     border-radius: 9999px; font-size: 0.68rem; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; border: 1px solid transparent; }
   .status-chip-queued { background: rgba(156,163,175,0.15); color: var(--text-muted); border-color: rgba(156,163,175,0.25); }
+  .status-chip-running { background: rgba(56,189,248,0.12); color: #38bdf8; border-color: rgba(56,189,248,0.35); }
   .status-chip-better { background: rgba(16,185,129,0.15); color: var(--pipeline-green); border-color: rgba(16,185,129,0.35); }
   .status-chip-worse { background: rgba(239,68,68,0.15); color: var(--pipeline-red); border-color: rgba(239,68,68,0.35); }
   .status-chip-equal { background: rgba(245,158,11,0.15); color: var(--pipeline-amber); border-color: rgba(245,158,11,0.35); }
@@ -564,9 +577,9 @@ function renderTimerFields(data,snap){
   if(elapsedEl)elapsedEl.textContent=formatDuration(snap.elapsed);
   const leftEl=document.getElementById("headerStatLeft");
   if(leftEl)leftEl.textContent=formatDuration(snap.left);
-  MODES.forEach(mode=>{
-    const cell=document.getElementById("modeTime-"+mode);
-    if(cell)cell.textContent=formatDuration(snap.modeElapsed[mode]);
+  (data.modes||[]).forEach(m=>{
+    const cell=document.getElementById("modeTime-"+m.mode);
+    if(cell)cell.textContent=formatDuration(snap.modeElapsed[m.mode]);
   });
 }
 function render(data){
@@ -579,7 +592,8 @@ function render(data){
   const modes={};(data.modes||[]).forEach(m=>modes[m.mode]=m);
   const rows=document.getElementById("matrixTableBody");rows.innerHTML="";
   let played=0,planned=0;let worst=null;
-  MODES.forEach(mode=>{
+  const renderModes=(data.modes||[]).map(m=>m.mode);
+  renderModes.forEach(mode=>{
     const m=modes[mode]||{games:0,max_games:400,chip:"QUEUED"};
     const chip=(m.chip||"QUEUED");const cls="status-chip status-chip-"+chip.toLowerCase();
     const pct=m.max_games?Math.min(100,100*m.games/m.max_games):0;
