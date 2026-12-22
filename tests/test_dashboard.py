@@ -126,6 +126,13 @@ class TestDashboard(unittest.TestCase):
         self.assertEqual(chips["royale"], "QUEUED")
         self.assertEqual(chips["standard"], "QUEUED")
 
+        active = dash.build_api_data({
+            "target": "PARITY", "verdict": None, "running": True,
+            "modes": [{"mode": "royale", "status": "running", "result": None}],
+        })
+        self.assertEqual([m["mode"] for m in active["modes"]], ["royale"])
+        self.assertEqual(active["modes"][0]["chip"], "RUNNING")
+
         st2 = dash.build_api_data({
             "target": "PARITY", "verdict": "REVERT", "running": False,
             "modes": [
@@ -174,6 +181,17 @@ class TestDashboard(unittest.TestCase):
         self.assertIsInstance(data["server_time"], float)
         self.assertNotIn("pool", json.dumps(data))
         self.assertNotIn("duel", json.dumps(data))
+
+    def test_build_api_data_only_selected_modes(self):
+        data = dash.build_api_data({
+            "max_games": 100, "running": True,
+            "modes": [{"mode": "royale", "games": 10, "wall_seconds": 50.0,
+                       "status": "running"}],
+        })
+        self.assertEqual([m["mode"] for m in data["modes"]], ["royale"])
+        self.assertEqual(data["modes"][0]["label"], "Royale 4P")
+        self.assertEqual(data["modes"][0]["chip"], "RUNNING")
+        self.assertEqual([b["mode"] for b in data["eta"]["breakdown"]], ["royale"])
 
     def test_html_render_mentions_three_mode_matrix_not_pool_duel(self):
         html = dash.render_html_with_state(dash.build_api_data({}))
@@ -235,13 +253,10 @@ class TestDashboard(unittest.TestCase):
                     timeout=2) as resp:
                 data = json.loads(resp.read().decode())
             self.assertEqual(data["header_status"], "RUNNING")
-            self.assertEqual([m["mode"] for m in data["modes"]], dash.MODES)
+            self.assertEqual([m["mode"] for m in data["modes"]], ["constrictor"])
+            self.assertEqual(data["modes"][0]["chip"], "RUNNING")
             live_con = 4.0 / 5.0
-            expected = (795 * live_con
-                        + 800 * live_con * (dash.MODE_RELATIVE_COST["royale"] /
-                                            dash.MODE_RELATIVE_COST["constrictor"])
-                        + 800 * live_con * (dash.MODE_RELATIVE_COST["standard"] /
-                                            dash.MODE_RELATIVE_COST["constrictor"]))
+            expected = 795 * live_con
             self.assertAlmostEqual(data["eta"]["total_eta_seconds"], expected, places=1)
             with urllib.request.urlopen(
                     urllib.request.Request(f"http://127.0.0.1:{port}/favicon.svg"),
