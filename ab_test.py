@@ -489,11 +489,10 @@ def _pairs(items: List[Any]) -> List[Tuple[Any, Any]]:
 
 
 class DashboardReporter:
-    def __init__(self, desc: str, target: str, modes: List[str], max_games: int,
+    def __init__(self, desc: str, modes: List[str], max_games: int,
                  dashboard: Optional[DashboardClient]):
         self.dashboard = dashboard
         self.desc = desc
-        self.target = target.upper()
         self.max_games = max_games
         self.start_time = time.time()
         self.order = list(modes)
@@ -512,7 +511,6 @@ class DashboardReporter:
     def _snapshot(self) -> Dict[str, Any]:
         return {
             "desc": self.desc,
-            "target": self.target,
             "verdict": self.verdict,
             "running": self.running,
             "active_pid": os.getpid(),
@@ -572,14 +570,12 @@ class DashboardReporter:
 
 
 def run_mode(mode: str, pool_snakes: List[PoolSnake], variant_spec: Any, baseline_spec: Any,
-             target: str, saw_improvement: bool, max_games: int = MAX_GAMES,
+             max_games: int = MAX_GAMES,
              rng: Optional[random.Random] = None,
              local_pool: Optional[LocalMovePool] = None,
-             progress_cb: Optional[Any] = None,
-             is_last_mode: bool = False) -> Dict[str, Any]:
+             progress_cb: Optional[Any] = None) -> Dict[str, Any]:
     rng = rng or random.Random()
-    monitor = dec.ModeMonitor(target, saw_improvement=saw_improvement, max_games=max_games,
-                              is_last_mode=is_last_mode)
+    monitor = dec.ModeMonitor(max_games=max_games)
     t_mode0 = time.perf_counter()
     inflight: Dict[Any, int] = {}
     results_buffer: Dict[int, Optional[GameStats]] = {}
@@ -656,7 +652,7 @@ def run_mode(mode: str, pool_snakes: List[PoolSnake], variant_spec: Any, baselin
     if monitor_result is not None:
         result, reason = monitor_result
     else:
-        result, reason = "PARITY", f"no crossing in {monitor.n} games"
+        result, reason = "PASS", f"no regression in {monitor.n} games"
     return {
         "mode": mode,
         "result": result,
@@ -673,19 +669,17 @@ def run_mode(mode: str, pool_snakes: List[PoolSnake], variant_spec: Any, baselin
     }
 
 
-def run_ab_test(target: str, modes: List[str], pool_snakes: List[PoolSnake],
+def run_ab_test(modes: List[str], pool_snakes: List[PoolSnake],
                 variant_spec: Any, baseline_spec: Any, max_games: int = MAX_GAMES,
                 seed: int = 1, dashboard: Optional[DashboardClient] = None,
                 desc: str = "") -> Dict[str, Any]:
-    target = target.upper()
-    saw = False
     mode_results: List[Dict[str, Any]] = []
     verdict = None
-    reporter = DashboardReporter(desc, target, modes, max_games, dashboard)
+    reporter = DashboardReporter(desc, modes, max_games, dashboard)
     pool = LocalMovePool(variant_spec, baseline_spec)
     pool.warmup()
     try:
-        for mode_idx, mode in enumerate(modes):
+        for mode in modes:
             reporter.start_mode(mode)
             t_mode0 = time.perf_counter()
 
@@ -693,25 +687,22 @@ def run_ab_test(target: str, modes: List[str], pool_snakes: List[PoolSnake],
                 reporter.update_game(_mode, monitor, elapsed, gs)
 
             res = run_mode(mode, pool_snakes, variant_spec, baseline_spec,
-                           target, saw, max_games=max_games, rng=random.Random(seed),
-                           local_pool=pool, progress_cb=cb,
-                           is_last_mode=(mode_idx == len(modes) - 1))
+                           max_games=max_games, rng=random.Random(seed),
+                           local_pool=pool, progress_cb=cb)
             mode_wall = time.perf_counter() - t_mode0
             mode_results.append(res)
             print(f"[{mode}] {res['result']} — {res['reason']} "
                   f"(games={res['games']}, sum_d={res['sum_d']:+.1f})", flush=True)
             reporter.finish_mode(mode, res, mode_wall)
-            if res["result"] == "REVERT":
+            if res["result"] == "REGRESSION":
                 verdict = "REVERT"
                 break
-            if res["result"] == "KEEP":
-                saw = True
     finally:
         pool.shutdown()
     if verdict is None:
-        verdict = "KEEP" if (target == "IMPROVEMENT" and saw) else "PARITY"
+        verdict = "KEEP"
     reporter.finish_run(verdict)
-    return {"verdict": verdict, "target": target, "modes": mode_results}
+    return {"verdict": verdict, "modes": mode_results}
 
 
 def benchmark(modes: List[str], pool_snakes: List[PoolSnake], baseline_spec: Any,
@@ -854,8 +845,6 @@ def parse_modes(raw: str) -> List[str]:
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description="Battlesnake single-stage 4-snake A/B harness")
     ap.add_argument("--desc", "-d", default="Unspecified Experiment")
-    ap.add_argument("--target", required=False, choices=["PARITY", "IMPROVEMENT"],
-                    help="Required for A/B runs.")
     ap.add_argument("--modes", default="all", help="all or comma/space separated subset")
     ap.add_argument("--pool", default=DEFAULT_POOL_PATH,
                     help="local pool snake config (default pool_snakes.json)")
@@ -882,20 +871,18 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(json.dumps(result, indent=2))
         return 0
 
-    if not args.target:
-        raise SystemExit("ERROR: --target is required (PARITY or IMPROVEMENT)")
     load_strategy_module(args.variant_module)
-    print(f"A/B target={args.target} modes={modes} pool={args.pool}")
+    print(f"A/B modes={modes} pool={args.pool}")
     try:
         dashboard = ensure_dashboard_running(args.dashboard_port)
     except Exception as exc:
         raise SystemExit(f"ERROR: live dashboard unavailable: {exc}")
     if not dashboard.is_running():
         raise SystemExit(f"ERROR: live dashboard unavailable at {dashboard.url}")
-    result = run_ab_test(args.target, modes, pool_snakes, args.variant_module,
+    result = run_ab_test(modes, pool_snakes, args.variant_module,
                          args.baseline_module, max_games=MAX_GAMES, seed=args.seed,
                          dashboard=dashboard, desc=args.desc)
-    print(f"\nVERDICT: {result['verdict']} (target {result['target']})")
+    print(f"\nVERDICT: {result['verdict']}")
     return 0
 
 
