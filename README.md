@@ -4,7 +4,7 @@ Statistically rigorous A/B testing harness and in-process simulation engine for 
 
 ![Battlesnake A/B Test Dashboard](assets/dashboard.png)
 
-> **Status.** This file is the intended design and the statistical standard. If the code differs, fix the code, or recalibrate and update the numbers here. Do not leave them out of step.
+> **Status.** This file is the target design and the statistical standard. If the code differs, fix the code, or recalibrate and update the numbers here. Do not leave them out of step.
 >
 > Changing or reviewing the test logic? Read [Statistical soundness](#statistical-soundness-reference-for-agents-and-reviewers) first. It has the numbers and the pass criteria.
 
@@ -12,10 +12,10 @@ Statistically rigorous A/B testing harness and in-process simulation engine for 
 
 - **One stage, three modes.** Every game has four snakes: the variant, the baseline, and two local pool snakes. The modes are Constrictor, Royale and Standard. There is no duel and no separate pool stage.
 - **One number per game.** `d = variant points - baseline points` in the same game. The variant and the baseline always face the same opponents on the same board.
-- **One policy: keep unless confirmed regression.** A run confirms a regression or keeps the variant; there is no separate improvement target. See [How a run decides](#how-a-run-decides).
-- **Stated error rate.** For a variant that is identical to the baseline, a run gives a false REVERT at most 2.5% of the time. See [Goals and guarantees](#goals-and-guarantees).
+- **Stated error rates.** For a variant that is identical to the baseline, a run gives a false IMPROVEMENT at most 2.5% of the time and a false REVERT at most 2.5% of the time. See [Goals and guarantees](#goals-and-guarantees).
 - **Sequential testing with a moving boundary.** Results are checked after every game from game 30. The evidence bar starts very high and falls smoothly to one final threshold at game 400. See [Statistics](#statistics).
-- **Early exit that never changes a verdict.** A proven seal stops a mode when no future game can change whether the run is KEEP or REVERT.
+- **Target-driven questions.** Every run declares a target (IMPROVEMENT or PARITY). The target decides which question each mode asks.
+- **Early exit that never changes a verdict.** A proven seal stops a mode when no future game can change whether the run is KEEP or rejected.
 - **Live web dashboard** with total-run ETA across running and queued modes.
 
 ## Statistical soundness: reference for agents and reviewers
@@ -30,9 +30,9 @@ Read this section before you change or review any test logic (`ab_test.py`, the 
 | Per-game statistic | `d = P_variant - P_baseline`, points 3/2/1/0, ties split evenly, range -3 to +3 |
 | Games | `MAX_GAMES` 400 per mode (1,200 per run at most), `MIN_GAMES` 30 |
 | Checks | after every game from game 30, one boundary shape |
-| Boundary | `b(n) = c * sqrt(400 / n)`, `C_WORSE = 2.70` |
-| Error budget | at most 2.5% false REVERT for the whole run when the variant is identical to the baseline |
-| Tests that share the budget | WORSE: 3 modes |
+| Boundary | `b(n) = c * sqrt(400 / n)`, `C_BETTER = 2.70`, `C_WORSE = 2.70` |
+| Error budget | at most 2.5% false IMPROVEMENT and at most 2.5% false REVERT, each, for the whole run, when the variant is identical to the baseline |
+| Tests that share the budget | BETTER: 3 modes. WORSE: 3 modes |
 | Calibration target | 95% of the limit (2.375%), so Monte Carlo noise stays under the limit |
 | Final check | at least 100,000 simulated runs (error about +-0.09%). Pass when estimate plus error is at most the limit |
 | Smallest gain with 80% power (one mode) | about +0.22 points per game for the variant, about -0.22 for a loss |
@@ -40,9 +40,9 @@ Read this section before you change or review any test logic (`ab_test.py`, the 
 
 ### A change to the test logic is statistically sound only if all of these are true
 
-1. **Error rates are measured, not argued.** `python ab_calibrate.py verify --cw 2.70 --alpha 0.025 --R 100000` prints PASS for false REVERT. The whole procedure is simulated: all modes, every check, the seal.
+1. **Error rates are measured, not argued.** `python ab_calibrate.py verify --cb 2.70 --cw 2.70 --alpha 0.025 --R 100000` prints PASS for false IMPROVEMENT and false REVERT. The whole procedure is simulated: all modes, every check, the seal.
 2. **Every look is inside the boundary.** No fixed z cutoff at any game. No extra stop rule that is not part of the simulated procedure.
-3. **Every test is in the budget.** Adding a mode, a metric, or any other test that can fire REGRESSION needs a new calibration.
+3. **Every test is in the budget.** Adding a mode, a metric, or any other test that can fire BETTER or WORSE needs a new calibration.
 4. **The seal changes no verdict.** `python ab_calibrate.py selftest` shows 0 verdict differences and 0 seal violations.
 5. **The code matches the simulation.** `selftest` shows 0 mismatches between the scalar decision code and the vector simulation.
 6. **Power did not silently drop.** The table in [What the games can detect](#what-the-games-can-detect) is reproduced within 3 points (`python ab_calibrate.py report`).
@@ -58,7 +58,7 @@ Re-run `calibrate` or `grid`, then `verify`, then `selftest`, after any of these
 - adding, removing or reordering modes
 - the scoring (point values, tie handling) or the definition of `d`
 - the statistic (sample standard deviation, paired vs unpaired)
-- the boundary shape, `C_WORSE`, or any new threshold
+- the boundary shape, `C_BETTER`, `C_WORSE`, or any new threshold
 - the seal rules, the per-game ranges, or any other early-exit rule
 - how the run aggregates modes
 - the pool snake set, or a large change in their strength or in the tie rate
@@ -67,10 +67,10 @@ Re-run `calibrate` or `grid`, then `verify`, then `selftest`, after any of these
 
 | Mistake | Measured effect |
 | :--- | :--- |
-| The previous harness: fixed cutoffs (2.8 early, 1.645 at the cap, checked after every game) and a pool gate with four tests at z <= -1.645 | false REVERT 38.0% (the pool gate alone: 19.8%). A real improvement of +0.25 points in one mode was reverted 34% of the time (model estimates) |
+| The previous harness: fixed cutoffs (2.8 early, 1.645 at the cap, checked after every game) and a pool gate with four tests at z <= -1.645 | false IMPROVEMENT 14.9%, false REVERT 38.0% (the pool gate alone: 19.8%). A real improvement of +0.25 points in one mode was reverted 34% of the time (model estimates) |
 | A fixed z of 1.96 checked after every game from game 30 | wrong result in about a quarter of runs or more, not 5% |
 | Several independent 5% tests, one per mode | about 14% chance that at least one fires for three tests |
-| Reading KEEP as proof of improvement or equality | KEEP only means no regression was confirmed. It does not prove the variant is better or equal |
+| Reading PARITY as "equal" | PARITY means no difference was found. It does not prove equality |
 | Extending a run, adding games, or changing `MAX_GAMES` after you look at the data | breaks the error control |
 | Re-running a variant until it passes | each run has its own chance of a false KEEP. After k runs the chance is up to `1 - (1 - 0.025)^k` |
 | Dropping, replaying or excluding games because of how they ended | breaks the pairing and biases `d` |
@@ -94,8 +94,8 @@ Update this table, then recalibrate, when you get better data.
 
 Give these items, with real numbers:
 
-1. The constants and games: `C_WORSE`, `MAX_GAMES`, the error limit.
-2. The output of `verify`: false REVERT rate, error bars, PASS or FAIL, the number of runs, the scenario.
+1. The constants and games: `C_BETTER`, `C_WORSE`, `MAX_GAMES`, the error limit.
+2. The output of `verify`: both error rates, the error bars, PASS or FAIL, the number of runs, the scenario.
 3. The output of `selftest`: mismatches, verdict differences, seal violations.
 4. The output of `pilot_check.py` on the latest pilot, or "no pilot yet".
 5. Which assumptions in the table above are measured and which are guesses.
@@ -107,13 +107,14 @@ Give these items, with real numbers:
 
 | Promise | Value | How it is checked |
 | :--- | :--- | :--- |
-| False REVERT (variant identical to baseline) | at most 2.5% | simulation of the whole procedure at 400 games: 2.1% (base scenario), 100,000 runs |
+| False IMPROVEMENT (variant identical to baseline) | at most 2.5% | simulation of the whole procedure at 400 games: 2.0% (base scenario), 100,000 runs |
+| False REVERT (variant identical to baseline) | at most 2.5% | same simulation: 2.1% |
 | Maximum games | 400 per mode | `MAX_GAMES` |
 | Minimum games before any exit | 30 | `MIN_GAMES`. The boundary at game 30 is about 9.9, so a real exit needs a large effect and many games |
 
-"Identical" means the variant plays like the baseline in every mode. The error rate is controlled across the three modes together. Keeping a variant is the default; a KEEP does not claim improvement.
+"Identical" means the variant plays like the baseline in every mode. The two error rates are controlled separately, per direction, across the three modes together.
 
-A run can never prove that two snakes are equal. KEEP means "no regression was confirmed in the games played".
+A run can never prove that two snakes are equal. PARITY means "no difference was found in the games played".
 
 ### What the games can detect
 
@@ -121,27 +122,27 @@ One mode has a true effect, the other two are unchanged. Opponents are moderatel
 
 | True change in the variant's points | `d` (variant minus baseline) | Result flagged | Chance (whole run) | Games per run (of 1,200) |
 | ---: | ---: | :--- | ---: | ---: |
-| -0.18 | -0.25 | REVERT | 66% | 1,059 |
-| -0.09 | -0.13 | REVERT | 17% | 1,105 |
-| 0 | 0 | false REVERT | 2.1% | 1,102 |
-| +0.06 | +0.09 | KEEP | >99% | 1,092 |
-| +0.10 | +0.14 | KEEP | >99% | 1,088 |
-| +0.16 | +0.23 | KEEP | >99% | 1,078 |
-| +0.23 | +0.32 | KEEP | >99% | 1,069 |
+| -0.18 | -0.25 | WORSE | 66% | 1,075 |
+| -0.09 | -0.13 | WORSE | 17% | 1,123 |
+| 0 | 0 | false KEEP / false REVERT | 2.2% / 1.8% | 1,126 |
+| +0.06 | +0.09 | BETTER | 8% | 1,126 |
+| +0.10 | +0.14 | BETTER | 16% | 1,123 |
+| +0.16 | +0.23 | BETTER | 48% | 1,097 |
+| +0.23 | +0.32 | BETTER | 82% | 1,043 |
 
-These numbers are model estimates (error about +-1%). The pilot replaces the model with real data. Games per run assume the seal on.
+These numbers are model estimates (error about +-1%). The pilot replaces the model with real data. Games per run assume the IMPROVEMENT target with the seal on. A PARITY run uses about 40 fewer games when nothing changes.
 
 Rules of thumb:
 
-- With 400 games, one mode confirms a regression of about -0.22 points per game 80% of the time. Smaller losses usually end KEEP.
-- A KEEP means "no regression larger than about 0.22 points per game was confirmed". It does not mean "no regression".
-- Detecting half the regression with the same chance needs about 4 times the games. Changing `MAX_GAMES` needs a recalibration.
-- A variant that does nothing uses almost the full budget: about 1,102 of 1,200 games. Early exit pays on clear results.
+- With 400 games, one mode shows a gain of about +0.22 points per game 80% of the time. Smaller gains usually end as PARITY.
+- A PARITY pass means "no regression larger than about 0.22 points per game was found". It does not mean "no regression".
+- Detecting half the effect with the same chance needs about 4 times the games. Changing `MAX_GAMES` needs a recalibration.
+- A variant that does nothing uses almost the full budget: about 1,126 of 1,200 games (about 1,101 for PARITY). Early exit pays on clear results.
 - If the real sd of `d` is 20% larger than the model, you need about 44% more games for the same chances.
 
 ### Compute cost
 
-A null variant plays about 1,102 of the 1,200 games. The wall-clock time depends on two numbers you must measure: the time per move of your own snakes (the variant and the baseline run locally) and the number of turns per game. Pool snakes are local lightweight implementations whose compute is negligible next to the local minimax compute.
+A null variant plays about 1,126 of the 1,200 games (IMPROVEMENT target; about 1,101 for PARITY). The wall-clock time depends on two numbers you must measure: the time per move of your own snakes (the variant and the baseline run locally) and the number of turns per game. Pool snakes are local lightweight implementations whose compute is negligible next to the local minimax compute.
 
 ```
 wall-clock  ~  games x turns per game x 2 local snakes x time per move / cores
@@ -149,7 +150,7 @@ wall-clock  ~  games x turns per game x 2 local snakes x time per move / cores
 
 Table for a null run, 200 turns per game, 8 cores (replace with measured numbers):
 
-| Time per move of the variant and baseline | 400 games per mode (1,102 games) |
+| Time per move of the variant and baseline | 400 games per mode (1,126 games) |
 | ---: | ---: |
 | 50 ms | 0.8 h |
 | 100 ms | 1.6 h |
@@ -160,30 +161,30 @@ Local moves run on a shared work queue consumed by a fixed 6 worker processes (n
 
 What changing `MAX_GAMES` costs (one mode changes, the other two do not; constants calibrated and verified for each row; model estimates):
 
-| `MAX_GAMES` | Error limit | c | Loss caught 80% of the time | REVERT at gain -0.09 / -0.18 | Games for a null run |
-| ---: | ---: | ---: | ---: | :--- | ---: |
-| 800 | 2.5% | 2.70 | about -0.155 | 34 / 94% | 2,254 |
-| 400 | 2.5% | 2.70 | about -0.22 | 17 / 66% | 1,102 |
-| 400 | 5% | 2.43 | about -0.20 | 26 / 75% | 1,100 |
+| `MAX_GAMES` | Error limit | c | Gain caught 80% of the time | KEEP at gain +0.06 / +0.10 / +0.16 / +0.23 | REVERT at gain -0.09 / -0.18 | Games for a null run |
+| ---: | ---: | ---: | ---: | :--- | :--- | ---: |
+| 800 | 2.5% | 2.70 | about +0.155 | 15 / 34 / 82 / 98% | 34 / 94% | 2,289 |
+| 400 | 2.5% | 2.70 | about +0.22 | 7 / 16 / 48 / 82% | 17 / 66% | 1,126 |
+| 400 | 5% | 2.43 | about +0.20 | 14 / 25 / 60 / 87% | 26 / 75% | 1,122 |
 
-The detectable loss scales with `1 / sqrt(MAX_GAMES)`. Halving the games makes the smallest reliable loss about 40% larger. Early exit saves little, so the cost of a run is close to its maximum.
+The detectable gain scales with `1 / sqrt(MAX_GAMES)`. Halving the games makes the smallest reliable gain about 40% larger. Early exit saves little, so the cost of a run is close to its maximum.
 
-Other ways to cut the cost: run only the mode that a change touches (`--modes royale` costs a third and keeps the same constants, with a lower error rate).
+Other ways to cut the cost: run only the mode that a change touches (`--modes royale` costs a third and keeps the same constants, with a lower error rate), and use the PARITY target for refactors (a few percent fewer games).
 
 ### Power versus error
 
 These are two different percentages.
 
-- **Error rate:** "If the two snakes are the same, how often does the test still say REVERT?" You set this. Here it is 2.5%. The number of games does not change it. The boundary moves with the games so that it stays at 2.5%.
-- **Power:** "If the variant is really worse by this much, how often does the test say REVERT?" This depends on the games and on the size of the real loss.
+- **Error rate:** "If the two snakes are the same, how often does the test still say BETTER (or WORSE)?" You set this. Here it is 2.5% for each direction. The number of games does not change it. The boundary moves with the games so that it stays at 2.5%.
+- **Power:** "If the variant is really better by this much, how often does the test say BETTER?" This depends on the games and on the size of the real gain.
 
-So "X games gives Y% confidence" is not one number. A large real regression is caught in few games. A tiny regression needs thousands. A small loss can end KEEP. KEEP is the default when no regression is confirmed.
+So "X games gives Y% confidence" is not one number. A large real gain is caught in few games. A tiny gain needs thousands. A gain of exactly zero is never proven. The third outcome means "could not tell", and small differences hide there.
 
 For a fixed number of games, a lower error rate raises the bar and lowers power. More games give power back, or let you keep the power and lower the error rate.
 
 ### What a KEEP means
 
-A KEEP is not "97.5% sure it is better". The 2.5% applies to rejecting a variant that is identical to the baseline. A KEEP only means the run found no regression large enough to cross the WORSE boundary. The variant may be better, equal, or worse by less than the test can detect.
+A KEEP is not "97.5% sure it is better". The 2.5% applies to variants that do nothing. Suppose 1 in 5 of your variants really helps and the test catches 80% of them. Then 89% of the KEEPs are real at 2.5% error, and 80% are real at 5%. An independent second KEEP on the same variant lowers the false KEEP chance for a do-nothing variant to about 0.06%.
 
 ## Game format and pool snakes
 
@@ -198,43 +199,56 @@ A KEEP is not "97.5% sure it is better". The 2.5% applies to rejecting a variant
 
 ## How a run decides
 
-Every mode asks one question: **is there proof of a regression?**
+Each mode asks one of two questions. The target decides which one.
 
 | Question | Meaning | Ends the mode when |
 | :--- | :--- | :--- |
-| **Worse or not?** | Is there proof of a regression? | the WORSE boundary is crossed (REGRESSION), or it can no longer be crossed (PASS) |
+| **Better or worse?** | Is there proof of an improvement, or of a regression? | the BETTER boundary is crossed (KEEP), the WORSE boundary is crossed (REVERT), or neither can still be crossed (PARITY) |
+| **Worse or not?** | Is there proof of a regression? An improvement no longer matters. | the WORSE boundary is crossed (REVERT), or it can no longer be crossed (not worse) |
 
 ```mermaid
 flowchart TD
-    A["Start"] --> B["Next mode<br/>constrictor, royale, standard"]
-    B --> C{"worse or not?"}
-    C -->|"crosses WORSE"| R["REGRESSION: run ends REVERT"]
-    C -->|"cannot cross WORSE, or 400 games"| N["mode PASS"]
-    N --> G{"more modes?"}
+    A["Start: target is IMPROVEMENT or PARITY"] --> B["Next mode<br/>constrictor, royale, standard"]
+    B --> C{"Question for this mode"}
+    C -->|"IMPROVEMENT target and no mode KEEP yet"| D["better or worse?"]
+    C -->|"PARITY target, or an earlier mode is KEEP"| E["worse or not?"]
+    D -->|"crosses BETTER"| K["mode KEEP"]
+    D -->|"crosses WORSE"| R["REVERT: run ends"]
+    D -->|"no crossing possible, or 400 games"| P["mode PARITY"]
+    E -->|"crosses WORSE"| R
+    E -->|"cannot cross WORSE, or 400 games"| N["mode not worse"]
+    K --> G{"more modes?"}
+    P --> G
+    N --> G
     G -->|"yes"| B
-    G -->|"no"| K["Verdict KEEP"]
+    G -->|"no"| V["Verdict (see table)"]
 ```
 
 Rules that follow from the flow:
 
-- The first REGRESSION ends the run with verdict REVERT. The remaining games are not played.
-- The run verdict is KEEP when every mode passes (no confirmed regression).
-- There is no separate improvement target or improvement test.
+- The first REVERT ends the run. The remaining games are not played.
+- After one mode reaches KEEP in an IMPROVEMENT run, the remaining modes only ask "worse or not?".
+- In a PARITY run, every mode only asks "worse or not?".
+- A mode that crosses BETTER in a PARITY run stops. It cannot regress after that.
 
-## Outcomes
+## Targets & Acceptance
 
-| Mode result | Condition | Run verdict |
+| Target | Self-play matrix (the one stage) | Run verdict |
 | :--- | :--- | :--- |
-| **PASS** | the WORSE boundary can no longer be crossed, or 400 games finish without crossing it | KEEP if all modes PASS |
-| **REGRESSION** | the WORSE boundary is crossed after game 30 | REVERT; the run ends |
+| **IMPROVEMENT** | no mode crosses WORSE, and at least one mode crosses BETTER | KEEP; otherwise PARITY (no improvement shown) |
+| **PARITY** | no mode crosses WORSE | PARITY (pass); any REVERT fails the run |
 
 ## The Pipeline
 
-There is one stage. It plays the three modes in order: Constrictor 4P, Royale 4P, Standard 4P. Up to 400 games per mode. Each mode is checked after every game from game 30 against the WORSE boundary. A REGRESSION in any mode reverts the run.
+There is one stage. It plays the three modes in order: Constrictor 4P, Royale 4P, Standard 4P. Up to 400 games per mode. Each mode is checked after every game from game 30 against the BETTER and WORSE boundaries. A REVERT in any mode rejects the run.
 
 ### Verdict Sealing (Early Exit)
 
-A mode stops as soon as no completion of its remaining games can cross the WORSE boundary. This rule never changes whether the run is KEEP or REVERT. It only saves games.
+A mode stops as soon as no completion of its remaining games can cross a boundary that still matters for the run decision. This rule never changes whether the run is KEEP or rejected. It only saves games.
+
+- **"Better or worse?" modes:** stop when neither boundary can be crossed (mode is PARITY).
+- **"Worse or not?" modes:** stop when the WORSE boundary can no longer be crossed (mode is not worse). The mode may still have finished better. That does not matter for the run.
+- **Final mode of an IMPROVEMENT run with no earlier KEEP:** stop once the BETTER boundary can no longer be crossed. PARITY and REVERT both reject an IMPROVEMENT target, so the run's KEEP/reject decision is already fixed even if the mode could still cross WORSE.
 
 The seal uses proven bounds, not estimates. See [Seal bounds](#seal-bounds).
 
@@ -257,14 +271,16 @@ z_n = S_n / (s_n * sqrt(n))
 ```
 b(n) = c * sqrt(MAX_GAMES / n)
 
+KEEP    when  z_n >=  b_better(n)      c = C_BETTER
 REVERT  when  z_n <= -b_worse(n)       c = C_WORSE
 ```
 
 The boundary is checked after every game from `MIN_GAMES`. At the last game (`n = 400`) it equals `c`, so there is no separate final threshold.
 
-Because `b(n) * sqrt(n)` is constant, the rule is the same as a fixed barrier on the cumulative sum:
+Because `b(n) * sqrt(n)` is constant, the rule is the same as a fixed target on the cumulative sum:
 
 ```
+KEEP    when  S_n >=  K_better * s_n       K_better = C_BETTER * sqrt(400)
 REVERT  when  S_n <= -K_worse  * s_n       K_worse  = C_WORSE  * sqrt(400)
 ```
 
@@ -283,13 +299,17 @@ REVERT  when  S_n <= -K_worse  * s_n       K_worse  = C_WORSE  * sqrt(400)
 | :--- | ---: | :--- |
 | `MAX_GAMES` | 400 | games per mode |
 | `MIN_GAMES` | 30 | first game at which a boundary is checked |
+| `C_BETTER` | 2.70 | BETTER boundary constant |
 | `C_WORSE` | 2.70 | WORSE boundary constant |
 
-The error budget for the whole run is at most 2.5% false REVERT. Three modes can each cross WORSE by chance.
+The error budget is 2.5% per direction for the whole run:
 
-The constant comes from simulation of the whole procedure (all modes, sequential checks, the seal), not from a formula. Calibration at a 2.5% limit gave `c` between 2.61 and 2.67 across 7 scenarios: opponent strength 0.5 to 2.0 (the baseline finishes ahead of one strong snake 38% down to 12% of the time), mixed opponent strengths, no ties, and high ties (15%/10%/15%). The shipped value 2.70 sits above all of them. At 800 games, a check with 100,000 fresh runs gave 2.0% false REVERT in the high-tie scenario and in the strong-opponent scenario (limit 2.5%). Use `verify` to repeat the check.
+- **False IMPROVEMENT:** at most 2.5%. Three modes can each cross BETTER by chance.
+- **False REVERT:** at most 2.5%. Three modes can each cross WORSE by chance.
 
-The same check also passed with opponents at the top of the selection band (baseline ahead 45%: 2.1% false REVERT) and with equal-strength opponents (50%: 2.0%). The constant hardly depends on `MAX_GAMES`: calibration at 400, 600 and 800 games per mode gave 2.62 to 2.68. At the shipped 400 games, `verify` with 2.70 passed (2.1% false REVERT, 100,000 runs).
+The constants come from simulation of the whole procedure (all modes, sequential checks, the seal), not from a formula. Calibration at a 2.5% limit gave `c` between 2.61 and 2.67 across 7 scenarios: opponent strength 0.5 to 2.0 (the baseline finishes ahead of one strong snake 38% down to 12% of the time), mixed opponent strengths, no ties, and high ties (15%/10%/15%). The shipped value 2.70 sits above all of them. At 800 games, a check with 100,000 fresh runs gave 2.0% false IMPROVEMENT and 2.0% false REVERT in the high-tie scenario and in the strong-opponent scenario (limit 2.5%). Use `verify` to repeat the check.
+
+The same check also passed with opponents at the top of the selection band (baseline ahead 45%: 2.0% false IMPROVEMENT, 2.1% false REVERT) and with equal-strength opponents (50%: 2.0% and 2.0%). The constants hardly depend on `MAX_GAMES`: calibration at 400, 600 and 800 games per mode gave 2.62 to 2.68. At the shipped 400 games, `verify` with 2.70 passed (2.0% false IMPROVEMENT and 2.1% false REVERT, 100,000 runs).
 
 To use another error limit, recalibrate. At 400 games the constant is about 2.43 for 5% and 2.70 for 2.5% (see the table above; rough values from calibration runs, not for use without `verify`).
 
@@ -299,15 +319,18 @@ For a mode with `n` games played, `N = MAX_GAMES`, and per-game values in `[lo, 
 
 ```
 no WORSE crossing possible   when   S_n + (N-n)*lo + K_worse  * sqrt(SSdev_n / (N-1)) > 0
+no BETTER crossing possible  when   S_n + (N-n)*hi - K_better * sqrt(SSdev_n / (N-1)) < 0
 ```
 
-`SSdev_n` is the sum of squared deviations of the games so far. Adding games never lowers it, so the future standard deviation is at least `sqrt(SSdev_n / (n' - 1))`. The left side is monotone in `n'`, so checking `n' = N` covers every later game.
+`SSdev_n` is the sum of squared deviations of the games so far. Adding games never lowers it, so the future standard deviation is at least `sqrt(SSdev_n / (n' - 1))`. Both sides are monotone in `n'`, so checking `n' = N` covers every later game.
 
-The seal was tested three ways: the scalar code matches the vector simulation game for game (0 of 600 runs differ), the seal changed no KEEP/REVERT decision in 4,000 simulated runs, and no hostile completion crossed the WORSE boundary after a seal (3,276 sealed prefixes, 0 violations).
+For the final mode of an IMPROVEMENT run with no earlier KEEP, sealing uses the "no BETTER crossing possible" bound: once improvement is impossible, PARITY and REVERT are both rejections, so the run outcome (KEEP vs rejected) cannot change.
 
-### What PASS and KEEP mean
+The seal was tested three ways: the scalar code matches the vector simulation game for game (0 of 1,200 runs differ), the seal changed no KEEP/reject decision in 8,000 simulated runs, and no hostile completion crossed a still-relevant boundary after a seal (6,453 sealed prefixes, 0 violations).
 
-A mode that never crosses WORSE in 400 games, or seals early, gets `PASS`. A run where every mode passes gets `KEEP`. Neither is proof of equality or improvement: KEEP means no regression large enough to cross the WORSE boundary was confirmed in the games played. Use the tables in [What the games can detect](#what-the-games-can-detect) to see how large a regression the test could have found.
+### What "equal" means
+
+A mode that crosses neither boundary in 400 games has no detected difference. The dashboard chip `EQUAL` means exactly that. It is not a proof of equality. Use the tables in [What the games can detect](#what-the-games-can-detect) to see how large a difference the test could have found.
 
 ### Calibration
 
@@ -318,8 +341,8 @@ python ab_calibrate.py selftest                                   # scalar code 
 python ab_calibrate.py calibrate --alpha 0.025                    # constants for one scenario
 python ab_calibrate.py grid --scenarios 0,1,2,3                   # several scenarios, saved to grid_results.json
 python ab_calibrate.py grid --summary                             # constants that hold every scenario run so far
-python ab_calibrate.py verify --cw 2.70 --alpha 0.025 --R 100000
-python ab_calibrate.py report --cw 2.70                           # power table and expected games
+python ab_calibrate.py verify --cb 2.70 --cw 2.70 --alpha 0.025 --R 100000
+python ab_calibrate.py report --cb 2.70 --cw 2.70                 # power table and expected games
 ```
 
 Options for any command: `--opp 0.5,1.0,1.5` (opponent strengths), `--ties constrictor=0.067,royale=0,standard=0.05`.
@@ -350,7 +373,7 @@ The new verdicts may decide what ships only after all of these pass:
 
 1. **Pilot.** `pilot_check.py` on at least 300 base-vs-base games per mode shows no WARN: no bias, the sd of `d` within 10% of the model, every opponent's strength inside the calibrated range (baseline ahead 12% to 50%), the baseline's average points in range.
 2. **Simulation at the measured inputs.** `verify` and `selftest` pass, using the `--opp` values and the sd that the pilot measured.
-3. **Strong rungs.** Make a clearly weaker version of your snake (for example a small chance of a random move, or a smaller time or depth limit) so that it loses at least 0.4 points per game in the pilot format. Run 5 full A/B runs with the weak version as the variant: all 5 must end REVERT. Run 5 with the weak version as the baseline: all 5 must end KEEP.
+3. **Strong rungs.** Make a clearly weaker version of your snake (for example a small chance of a random move, or a smaller time or depth limit) so that it loses at least 0.4 points per game in the pilot format. Run 5 full A/B runs with the weak version as the variant: all 5 must end REVERT. Run 5 with the weak version as the baseline and the IMPROVEMENT target: all 5 must end KEEP.
 4. **Shadow period.** Run the next 5 to 10 real variants through both harnesses (the old one is in `legacy/`). Explain every disagreement before the old harness is retired.
 
 Moderate rungs (0.1 to 0.2 points) cannot be checked with a few runs. Their detection rates come from the simulation tables.
@@ -364,14 +387,14 @@ The harness runs the variant and baseline inside parallel local worker processes
 
 ## Quick Start
 
-Every run uses the same keep-unless-confirmed-regression policy; there is no target flag.
+`--target` is required on every run. Flag names below follow the target design. Match them to the code.
 
 ```bash
 # All three modes (Constrictor 4P, Royale 4P, Standard 4P)
-python ab_test.py --desc "Full regression suite" --modes all --pool pool_snakes.json
+python ab_test.py --desc "Full regression suite" --target PARITY --modes all --pool pool_snakes.json
 
-# Candidate check, one mode
-python ab_test.py --desc "Starter variant test" --modes standard --pool pool_snakes.json
+# Improvement candidate, one mode
+python ab_test.py --desc "Starter variant improvement test" --target IMPROVEMENT --modes standard --pool pool_snakes.json
 ```
 
 Running a subset of modes (`--modes`) uses fewer tests, so the error rate is lower than the limit. The constants stay valid.
@@ -401,8 +424,8 @@ python ab_dashboard.py --port 8888
 
 - **One stage:** a single Self-Play Matrix card with three mode rows (Constrictor, Royale, Standard). There is no pool card and no duel row.
 - **Standardized Chip Taxonomy:**
-  - **Individual Rows & Stage Rail:** Strictly `QUEUED` (neutral grey), `RUNNING` (blue), `PASS` (green), and `REGRESSION` (red). `PASS` means no regression was confirmed, not proven equality.
-  - **Header Status Badge:** Displays the overall run status: `IDLE`, `RUNNING`, `PASS`, or `REGRESSION`.
+  - **Individual Rows & Stage Rail:** Strictly `QUEUED` (neutral grey), `WORSE` (red), `BETTER` (green), and `EQUAL` (amber/yellow). `EQUAL` means "no difference detected", not "proven equal".
+  - **Header Status Badge:** Displays the overall run status: `IDLE`, `RUNNING`, `WORSE`, `BETTER`, or `EQUAL` alongside the target chip (`🎯 PARITY`, `🎯 IMPROVEMENT`, etc.).
 - **Total Run ETA:** The running mode uses live pace (`games / elapsed * games left`). Queued or not-yet-measured modes are scaled from the current live pace (or the last completed mode while the next mode has no games yet) using rough relative per-game costs: Constrictor 1x, Royale 3.4x, Standard 15x. Blank until some active or completed mode has measured pace.
 
 ## Strategy Interface
