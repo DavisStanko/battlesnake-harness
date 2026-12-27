@@ -2,11 +2,11 @@
 ab_calibrate.py - simulate, calibrate and verify the merged A/B test (variant, baseline, 2 strong snakes).
 
   python ab_calibrate.py selftest                         # scalar code == vector code, seal is verdict-neutral
-  python ab_calibrate.py calibrate --alpha 0.025          # find C_BETTER, C_WORSE for one scenario
+  python ab_calibrate.py calibrate --alpha 0.025          # find C_WORSE for one scenario
   python ab_calibrate.py grid --scenarios 0,1,2           # calibrate several scenarios, results go to grid_results.json
   python ab_calibrate.py grid --summary                   # constants that hold across all scenarios run so far
-  python ab_calibrate.py verify --cb 2.6 --cw 2.6 --R 100000   # PASS/FAIL vs alpha (whole procedure, chunked)
-  python ab_calibrate.py report --cb 2.6 --cw 2.6         # power table and expected games
+  python ab_calibrate.py verify --cw 2.7 --R 100000       # PASS/FAIL vs alpha (whole procedure, chunked)
+  python ab_calibrate.py report --cw 2.7                  # power table and expected games
 
 MODEL (stand-in for real snakes; replace with pilot data, see README "Pilot"):
   Plackett-Luce finishing order. Log-strength: baseline 0, variant `delta`, each strong opponent drawn
@@ -134,25 +134,17 @@ class Paths:
     def n_at(self, idx):
         return self.n_vec[np.minimum(idx, self.L - 1)]
 
-    def first_cross(self, cb, cw):
+    def first_worse(self, cw):
         root = np.sqrt(self.N / self.n_vec)
         worse = self.z <= -(cw * root)[None, :]
-        better = self.z >= (cb * root)[None, :]
-        iw = np.where(worse.any(1), worse.argmax(1), self.L)
-        ib = np.where(better.any(1), better.argmax(1), self.L)
-        out = np.where(ib < iw, 1, np.where(iw < ib, -1, 0))
-        return out, np.minimum(ib, iw)
+        return np.where(worse.any(1), worse.argmax(1), self.L)
 
-    def seal_idx(self, cb, cw, need_better, is_last_mode=False):
+    def seal_idx(self, cw):
         N = self.N
         r = N - self.n_vec
-        kb, kw = ab.barrier(cb, N), ab.barrier(cw, N)
+        kw = ab.barrier(cw, N)
         s_lb = np.sqrt(self.ssdev / (N - 1))
-        no_worse = self.S + r * ab.D_LO + kw * s_lb > 0.0
-        no_better = self.S + r * ab.D_HI - kb * s_lb < 0.0
-        sealed = (no_worse & (no_better | ~need_better[:, None])).copy()
-        if is_last_mode:
-            sealed |= no_better & need_better[:, None]
+        sealed = (self.S + r * ab.D_LO + kw * s_lb > 0.0).copy()
         sealed[:, -1] = False
         return np.where(sealed.any(1), sealed.argmax(1), self.L)
 
@@ -171,36 +163,26 @@ def build_world(R, seed, deltas=None, N=None, keep_state=False, compact=False, c
     return world
 
 
-def evaluate(world, cb, cw, target="IMPROVEMENT", use_seal=False):
+def evaluate(world, cw, use_seal=False):
     R = world["R"]
-    target = target.upper()
-    saw = np.zeros(R, bool)
-    outs, stops = [], []
-    viol = 0
-    for mode_idx, m in enumerate(MODES):
-        P = world[m]
-        out, ic = P.first_cross(cb, cw)
-        idx = ic
-        if use_seal:
-            need = (~saw) if target == "IMPROVEMENT" else np.zeros(R, bool)
-            isl = P.seal_idx(cb, cw, need, is_last_mode=(mode_idx == len(MODES) - 1))
-            sf = isl < ic
-            viol += int(((out == -1) & sf & ~need).sum() + ((out == 1) & sf & need).sum())
-            out = np.where(sf, 0, out)
-            idx = np.minimum(ic, isl)
-        saw = saw | (out == 1)
-        outs.append(out)
-        stops.append(P.n_at(idx))
     revert = np.zeros(R, bool)
-    for o in outs:
-        revert |= o == -1
-    keep = (~revert) & saw if target == "IMPROVEMENT" else np.zeros(R, bool)
     alive = np.ones(R, bool)
     games = np.zeros(R)
-    for o, s in zip(outs, stops):
-        games += np.where(alive, s, 0)
-        alive &= o != -1
-    return dict(keep=keep, revert=revert, games=games, viol=viol, outs=outs)
+    viol = 0
+    for m in MODES:
+        P = world[m]
+        iw = P.first_worse(cw)
+        idx = iw
+        if use_seal:
+            isl = P.seal_idx(cw)
+            viol += int(((iw < P.L) & (isl < iw)).sum())
+            idx = np.minimum(iw, isl)
+        stops = P.n_at(idx)
+        games += np.where(alive, stops, 0)
+        crossed = iw < P.L
+        revert |= alive & crossed
+        alive &= ~crossed
+    return dict(keep=~revert, revert=revert, games=games, viol=viol)
 
 
 def bisect(pred, lo=1.8, hi=5.0, steps=14):
@@ -213,37 +195,29 @@ def bisect(pred, lo=1.8, hi=5.0, steps=14):
     return hi
 
 
-def calibrate(world, alpha, iters=3):
+def calibrate(world, alpha):
     rate = alpha * 0.95            # margin for Monte Carlo noise
-    cb = cw = 2.6
-    for _ in range(iters):
-        cw = bisect(lambda c: evaluate(world, cb, c)["revert"].mean() <= rate)
-        cb = bisect(lambda c: evaluate(world, c, cw)["keep"].mean() <= rate)
-    return cb, cw
+    return bisect(lambda c: evaluate(world, c)["revert"].mean() <= rate)
 
 
 def ci(p, R):
     return 1.96 * math.sqrt(max(p * (1 - p), 1e-12) / R)
 
 
-def verify(cb, cw, R, alpha, seed, chunk=5000):
+def verify(cw, R, alpha, seed, chunk=5000):
     """Whole procedure, variant == baseline, chunked so memory stays small."""
-    nk = nr = done = 0
-    games = 0.0
+    nr = done = 0
     while done < R:
         r = min(chunk, R - done)
         w = build_world(r, seed + done, compact=True)
-        e = evaluate(w, cb, cw)
-        nk += int(e["keep"].sum())
+        e = evaluate(w, cw)
         nr += int(e["revert"].sum())
         done += r
-    ok = True
-    for name, k in (("false IMPROVEMENT", nk), ("false REVERT", nr)):
-        p = k / R
-        hi = p + ci(p, R)
-        ok &= hi <= alpha
-        print(f"{name}: {p:.4f} +-{ci(p, R):.4f}  upper {hi:.4f}  limit {alpha}  {'PASS' if hi <= alpha else 'FAIL'}")
-    print(f"c_better {cb}  c_worse {cw}  games per mode {MAXG}  runs {R}  opp {OPP}  ->  {'PASS' if ok else 'FAIL'}"
+    p = nr / R
+    hi = p + ci(p, R)
+    ok = hi <= alpha
+    print(f"false REVERT: {p:.4f} +-{ci(p, R):.4f}  upper {hi:.4f}  limit {alpha}  {'PASS' if ok else 'FAIL'}")
+    print(f"c_worse {cw}  games per mode {MAXG}  runs {R}  opp {OPP}  ->  {'PASS' if ok else 'FAIL'}"
           + ("" if R >= 100000 else "   (use --R 100000 or more for the final check)"))
     return ok
 
@@ -251,32 +225,25 @@ def verify(cb, cw, R, alpha, seed, chunk=5000):
 # ----------------------------------------------------------------------------- tests
 def selftest(R=300, seed=5):
     rng = np.random.default_rng(seed)
-    cb = cw = 2.5
+    cw = 2.5
     raw = {m: gen_d(m, 0.12 if m == "standard" else 0.0, rng, R, MAXG) for m in MODES}
     world = dict(R=R, N=MAXG)
     for m in MODES:
         world[m] = Paths.from_values(raw[m], MAXG, True)
-    for target in ("IMPROVEMENT", "PARITY"):
-        for seal in (False, True):
-            ev = evaluate(world, cb, cw, target, use_seal=seal)
-            bad = 0
-            for i in range(R):
-                res = ab.run_ab_test(target, lambda m, i=i: raw[m][i], cb, cw, MAXG, seal)
-                v = "REVERT" if ev["revert"][i] else ("KEEP" if ev["keep"][i] else "PARITY")
-                bad += not (res["verdict"] == v and res["games"] == ev["games"][i])
-            print(f"scalar vs vector  target={target:11s} seal={seal!s:5s} mismatches {bad}/{R}   seal violations {ev['viol']}")
+    for seal in (False, True):
+        ev = evaluate(world, cw, use_seal=seal)
+        bad = 0
+        for i in range(R):
+            res = ab.run_ab_test(lambda m, i=i: raw[m][i], cw, MAXG, seal)
+            v = "REVERT" if ev["revert"][i] else "KEEP"
+            bad += not (res["verdict"] == v and res["games"] == ev["games"][i])
+        print(f"scalar vs vector  seal={seal!s:5s} mismatches {bad}/{R}   seal violations {ev['viol']}")
     w2 = build_world(4000, 11, deltas={"standard": 0.15}, keep_state=True)
-    for target in ("IMPROVEMENT", "PARITY"):
-        a = evaluate(w2, cb, cw, target, use_seal=False)
-        b = evaluate(w2, cb, cw, target, use_seal=True)
-        if target == "IMPROVEMENT":
-            # Both REVERT and PARITY reject an IMPROVEMENT run; only KEEP vs
-            # rejected is part of the run decision.
-            diff = int((a["keep"] != b["keep"]).sum())
-        else:
-            diff = int((a["revert"] != b["revert"]).sum())
-        print(f"seal neutrality   target={target:11s} decision differences {diff}/4000   seal violations {b['viol']}"
-              f"   games {a['games'].mean():.0f} -> {b['games'].mean():.0f}")
+    a = evaluate(w2, cw, use_seal=False)
+    b = evaluate(w2, cw, use_seal=True)
+    diff = int((a["revert"] != b["revert"]).sum())
+    print(f"seal neutrality   decision differences {diff}/4000   seal violations {b['viol']}"
+          f"   games {a['games'].mean():.0f} -> {b['games'].mean():.0f}")
     adversarial_test()
     print("placement points helper:", end=" ")
     import subprocess, sys
@@ -287,7 +254,7 @@ def adversarial_test(trials=30000, seed=3):
     rng = np.random.default_rng(seed)
     N = MAXG
     lo, hi = ab.D_LO, ab.D_HI
-    cover = dict(worse=0, better=0)
+    cover = 0
     viol = 0
     for _ in range(trials):
         n0 = int(rng.integers(30, N))
@@ -295,11 +262,11 @@ def adversarial_test(trials=30000, seed=3):
         grid = np.linspace(lo, hi, 13)
         w = rng.dirichlet(np.ones(13) * rng.choice([0.2, 1.0, 5.0]))
         pre = rng.choice(grid, size=n0, p=w)
-        cb, cw = rng.uniform(2.0, 3.4, 2)
+        cw = rng.uniform(2.0, 3.4)
         S0, ss0 = pre.sum(), (pre ** 2).sum()
         ssdev = max(ss0 - S0 * S0 / n0, 0.0)
-        nw, nb = ab.no_cross(n0, S0, ssdev, N, ab.barrier(cb, N), ab.barrier(cw, N))
-        if not (nw or nb):
+        nw = ab.no_worse_possible(n0, S0, ssdev, N, ab.barrier(cw, N))
+        if not nw:
             continue
         k = int(rng.integers(0, r + 1))
         comps = np.array([np.full(r, lo), np.full(r, hi), np.full(r, S0 / n0),
@@ -314,43 +281,31 @@ def adversarial_test(trials=30000, seed=3):
         se = np.where((se < 1e-6) & (np.abs(mean) > 1e-6), np.sqrt(ab.THEORY_VAR / n), se)
         with np.errstate(all="ignore"):
             z = np.where(se > 1e-6, mean / se, 0.0)
-        if nw:
-            cover["worse"] += 1
-            viol += int((z <= -cw * np.sqrt(N / n)).any())
-        if nb:
-            cover["better"] += 1
-            viol += int((z >= cb * np.sqrt(N / n)).any())
-    print(f"adversarial seal  sealed prefixes tested: worse {cover['worse']}, better {cover['better']}   violations {viol}")
+        cover += 1
+        viol += int((z <= -cw * np.sqrt(N / n)).any())
+    print(f"adversarial seal  sealed prefixes tested: worse {cover}   violations {viol}")
 
 
 # ----------------------------------------------------------------------------- reports
-def report(cb, cw, R, seed):
-    print(f"c_better {cb}  c_worse {cw}  games per mode {MAXG}  opp {OPP}  ties {Q4_BY_MODE}")
+def report(cw, R, seed):
+    print(f"c_worse {cw}  games per mode {MAXG}  opp {OPP}  ties {Q4_BY_MODE}")
     w = build_world(R, seed, keep_state=True, compact=True)
-    for target in ("IMPROVEMENT", "PARITY"):
-        e = evaluate(w, cb, cw, target, use_seal=True)
-        line = f"  null variant   {target:11s} P(REVERT) {e['revert'].mean():.3f}"
-        if target == "IMPROVEMENT":
-            line += f"  P(KEEP) {e['keep'].mean():.3f}"
-        print(line + f"  games {e['games'].mean():.0f} of {len(MODES) * MAXG}")
+    e = evaluate(w, cw, use_seal=True)
+    print(f"  null variant   P(REVERT) {e['revert'].mean():.3f}  P(KEEP) {e['keep'].mean():.3f}"
+          f"  games {e['games'].mean():.0f} of {len(MODES) * MAXG}")
     print("  one mode better or worse (standard mode). 'gain' = change in the variant's average points per game")
     for delta in (0.10, 0.15, 0.25, 0.35, -0.15, -0.30):
         gain, _, dmean = points_gain(delta)
         w = build_world(R, seed + 1, deltas={"standard": delta}, keep_state=True, compact=True)
-        e = evaluate(w, cb, cw, "IMPROVEMENT", use_seal=True)
-        if delta > 0:
-            print(f"  delta {delta:+.2f} gain {gain:+.2f} pts (d {dmean:+.2f}): P(KEEP) {e['keep'].mean():.2f}"
-                  f"  P(REVERT) {e['revert'].mean():.3f}  games {e['games'].mean():.0f}")
-        else:
-            print(f"  delta {delta:+.2f} gain {gain:+.2f} pts (d {dmean:+.2f}): P(REVERT) {e['revert'].mean():.2f}"
-                  f"  games {e['games'].mean():.0f}")
+        e = evaluate(w, cw, use_seal=True)
+        print(f"  delta {delta:+.2f} gain {gain:+.2f} pts (d {dmean:+.2f}): P(KEEP) {e['keep'].mean():.2f}"
+              f"  P(REVERT) {e['revert'].mean():.3f}  games {e['games'].mean():.0f}")
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd", choices=["selftest", "calibrate", "grid", "verify", "report"])
     ap.add_argument("--alpha", type=float, default=0.025)
-    ap.add_argument("--cb", type=float, default=ab.C_BETTER)
     ap.add_argument("--cw", type=float, default=ab.C_WORSE)
     ap.add_argument("--R", type=int, default=None)
     ap.add_argument("--seed", type=int, default=1)
@@ -374,12 +329,12 @@ def main():
     elif a.cmd == "calibrate":
         R = a.R or 30000
         w = build_world(R, a.seed, compact=True)
-        cb, cw = calibrate(w, a.alpha)
-        print(f"calibrated on {R} runs, alpha {a.alpha}: c_better {cb:.3f}  c_worse {cw:.3f}   (opp {OPP})")
+        cw = calibrate(w, a.alpha)
+        print(f"calibrated on {R} runs, alpha {a.alpha}: c_worse {cw:.3f}   (opp {OPP})")
     elif a.cmd == "verify":
-        verify(a.cb, a.cw, a.R or 100000, a.alpha, a.seed)
+        verify(a.cw, a.R or 100000, a.alpha, a.seed)
     elif a.cmd == "report":
-        report(a.cb, a.cw, a.R or 8000, a.seed)
+        report(a.cw, a.R or 8000, a.seed)
     elif a.cmd == "grid":
         res = json.load(open(a.out)) if os.path.exists(a.out) else {}
         if a.summary:
@@ -387,22 +342,21 @@ def main():
                 print("no results yet")
                 return
             for name, v in res.items():
-                print(f"{name:40s} c_better {v['cb']:.3f}  c_worse {v['cw']:.3f}")
-            cbs = [v["cb"] for v in res.values()]
+                print(f"{name:40s} c_worse {v['cw']:.3f}")
             cws = [v["cw"] for v in res.values()]
-            print(f"\nacross {len(res)} scenarios: c_better {min(cbs):.2f}..{max(cbs):.2f}   c_worse {min(cws):.2f}..{max(cws):.2f}")
-            print(f"constants that hold every scenario (alpha {list(res.values())[0]['alpha']}): "
-                  f"c_better {max(cbs):.2f}  c_worse {max(cws):.2f}")
+            print(f"\nacross {len(res)} scenarios: c_worse {min(cws):.2f}..{max(cws):.2f}")
+            print(f"constant that holds every scenario (alpha {list(res.values())[0]['alpha']}): "
+                  f"c_worse {max(cws):.2f}")
             return
         idx = [int(x) for x in a.scenarios.split(",")] if a.scenarios else range(len(SCENARIOS))
         for i in idx:
             name, sc = SCENARIOS[i]
             set_scenario(sc)
             w = build_world(a.R or 30000, a.seed + i, compact=True)
-            cb, cw = calibrate(w, a.alpha)
-            res[name] = dict(cb=cb, cw=cw, alpha=a.alpha, opp=sc["opp"], ties=sc["ties"])
+            cw = calibrate(w, a.alpha)
+            res[name] = dict(cw=cw, alpha=a.alpha, opp=sc["opp"], ties=sc["ties"])
             json.dump(res, open(a.out, "w"), indent=1)
-            print(f"{name:40s} c_better {cb:.3f}  c_worse {cw:.3f}", flush=True)
+            print(f"{name:40s} c_worse {cw:.3f}", flush=True)
 
 
 if __name__ == "__main__":

@@ -18,7 +18,7 @@ class TestDashboard(unittest.TestCase):
             "max_games": 100,
             "modes": [
                 {"mode": "constrictor", "games": 8, "max_games": 100,
-                 "status": "done", "result": "KEEP", "wall_seconds": 8.0},
+                 "status": "done", "result": "PASS", "wall_seconds": 8.0},
                 {"mode": "royale", "games": 40, "max_games": 100,
                  "status": "running", "wall_seconds": 400.0},
                 {"mode": "standard", "games": 0, "max_games": 100,
@@ -74,7 +74,7 @@ class TestDashboard(unittest.TestCase):
             "max_games": 100,
             "modes": [
                 {"mode": "constrictor", "games": 100, "max_games": 100,
-                 "status": "done", "result": "PARITY", "wall_seconds": 200.0},
+                 "status": "done", "result": "PASS", "wall_seconds": 200.0},
                 {"mode": "royale", "games": 0, "max_games": 100,
                  "status": "running", "wall_seconds": 0.0},
                 {"mode": "standard", "games": 0, "max_games": 100, "status": "queued"},
@@ -113,64 +113,49 @@ class TestDashboard(unittest.TestCase):
 
     def test_chips_and_header_status(self):
         st = dash.build_api_data({
-            "target": "IMPROVEMENT", "verdict": None, "running": True,
+            "verdict": None, "running": True,
             "modes": [
-                {"mode": "constrictor", "result": "KEEP"},
+                {"mode": "constrictor", "result": "PASS"},
                 {"mode": "royale", "result": None},
                 {"mode": "standard", "result": None},
             ],
         })
         self.assertEqual(st["header_status"], "RUNNING")
         chips = {m["mode"]: m["chip"] for m in st["modes"]}
-        self.assertEqual(chips["constrictor"], "BETTER")
+        self.assertEqual(chips["constrictor"], "PASS")
         self.assertEqual(chips["royale"], "QUEUED")
         self.assertEqual(chips["standard"], "QUEUED")
 
         active = dash.build_api_data({
-            "target": "PARITY", "verdict": None, "running": True,
+            "verdict": None, "running": True,
             "modes": [{"mode": "royale", "status": "running", "result": None}],
         })
         self.assertEqual([m["mode"] for m in active["modes"]], ["royale"])
         self.assertEqual(active["modes"][0]["chip"], "RUNNING")
 
         st2 = dash.build_api_data({
-            "target": "PARITY", "verdict": "REVERT", "running": False,
+            "verdict": "REVERT", "running": False,
             "modes": [
-                {"mode": "constrictor", "result": "REVERT"},
+                {"mode": "constrictor", "result": "REGRESSION"},
                 {"mode": "royale", "result": None},
                 {"mode": "standard", "result": None},
             ],
         })
-        self.assertEqual(st2["header_status"], "WORSE")
-        self.assertEqual(st2["modes"][0]["chip"], "WORSE")
+        self.assertEqual(st2["header_status"], "REGRESSION")
+        self.assertEqual(st2["modes"][0]["chip"], "REGRESSION")
         self.assertEqual(st2["modes"][1]["chip"], "QUEUED")
 
-        st3 = dash.build_api_data({"target": "PARITY", "verdict": "PARITY",
-                                   "running": False, "modes": [
-                                       {"mode": "constrictor", "result": "PARITY"},
-                                       {"mode": "royale", "result": "NOT_WORSE"},
-                                       {"mode": "standard", "result": "PARITY"},
-                                   ]})
-        self.assertEqual(st3["header_status"], "EQUAL")
-        self.assertTrue(all(m["chip"] == "EQUAL" for m in st3["modes"]))
+        st3 = dash.build_api_data({"verdict": "KEEP", "running": False, "modes": [
+            {"mode": "constrictor", "result": "PASS"},
+            {"mode": "royale", "result": "PASS"},
+            {"mode": "standard", "result": "PASS"},
+        ]})
+        self.assertEqual(st3["header_status"], "PASS")
+        self.assertTrue(all(m["chip"] == "PASS" for m in st3["modes"]))
 
-        st4 = dash.build_api_data({"target": "PARITY", "verdict": "PARITY",
-                                   "running": False, "modes": [
-                                       {"mode": "constrictor", "result": "NOT_WORSE"},
-                                       {"mode": "royale", "result": "KEEP"},
-                                       {"mode": "standard", "result": "PARITY"},
-                                   ]})
-        self.assertEqual(st4["header_status"], "BETTER")
-        chips4 = {m["mode"]: m["chip"] for m in st4["modes"]}
-        self.assertEqual(chips4["royale"], "BETTER")
-
-        st5 = dash.build_api_data({"target": "PARITY", "verdict": "REVERT",
-                                   "running": False, "modes": [
-                                       {"mode": "constrictor", "result": "KEEP"},
-                                       {"mode": "royale", "result": "REVERT"},
-                                       {"mode": "standard", "result": None},
-                                   ]})
-        self.assertEqual(st5["header_status"], "WORSE")
+        st4 = dash.build_api_data({"desc": "test", "verdict": None, "running": False,
+                                   "modes": []})
+        self.assertNotIn("target", st4)
 
     def test_build_api_data_always_has_three_modes_in_order(self):
         data = dash.build_api_data({"modes": []})
@@ -214,14 +199,14 @@ class TestDashboard(unittest.TestCase):
                 return True
 
         fd = FakeDash()
-        rep = ab.DashboardReporter("desc", "IMPROVEMENT", dash.MODES, 800, fd)
+        rep = ab.DashboardReporter("desc", dash.MODES, 800, fd)
         rep.start_mode("constrictor")
         started = {m["mode"]: m for m in fd.updates[-1]["modes"]}["constrictor"]
         self.assertIsInstance(started["started_at"], float)
-        mon = dec.ModeMonitor("IMPROVEMENT", max_games=800)
+        mon = dec.ModeMonitor(max_games=800)
         mon.update(1.0)
         rep.update_game("constrictor", mon, 2.5)
-        rep.finish_mode("constrictor", {"result": "KEEP", "reason": "ok",
+        rep.finish_mode("constrictor", {"result": "PASS", "reason": "ok",
                                         "games": 30, "sum_d": 30.0, "turns": 100}, 12.0)
         rep.finish_run("KEEP")
         self.assertGreaterEqual(len(fd.updates), 4)
@@ -242,7 +227,7 @@ class TestDashboard(unittest.TestCase):
             client = dash.DashboardClient(port=port)
             self.assertTrue(client.is_running())
             ok = client.update({
-                "desc": "test run", "target": "IMPROVEMENT", "running": True,
+                "desc": "test run", "running": True,
                 "verdict": None, "max_games": 800,
                 "modes": [{"mode": "constrictor", "games": 5, "max_games": 800,
                            "status": "running", "wall_seconds": 4.0}],

@@ -80,7 +80,7 @@ def choose_move(game_state: Dict[str, Any], wrap: bool = False, constrictor: boo
     # 4. Minimax lookahead: search multiple plies ahead with alpha-beta pruning
     #
     # Default behavior matches survival.py (uniform random among surviving moves)
-    # to confirm statistical PARITY on initial benchmark runs.
+    # to confirm no regression on initial benchmark runs.
     # =========================================================================
 
     return random.choice(surviving_moves)
