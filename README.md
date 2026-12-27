@@ -201,13 +201,13 @@ A KEEP is not "97.5% sure it is better". The 2.5% applies to variants that do no
 
 Choose `--target` before running, from the change's purpose; do not switch it after seeing results.
 
-- **`PARITY` — no-regression gate.** Allowed only for:
+- **`PARITY` — no-regression gate (narrow exception).** Allowed only for:
   1. a snakecheck/bug fix or behavior-preserving refactor; or
-  2. a narrow safety/correctness guard for one concrete failure mode that only penalizes or suppresses a specific losing/illegal line (it adds no new reward and tunes no scalar tradeoff).
-  A run passes when no tested mode crosses the WORSE boundary (all modes `PARITY` or at least one `IMPROVEMENT`). `PARITY` means no regression was confirmed; it does not prove equality or benefit. The report must name the concrete failure mode and why the change cannot reward a non-failing line.
-- **`IMPROVEMENT` — placement/win-rate gate.** Required for heuristic/weight tuning (even small changes like `food_weight` 3.5→4.0), new reward terms, evaluation/aggregation/selection policy changes, and optimizations whose value is a measurable placement/win-rate gain. A run passes only when at least one tested mode crosses the BETTER boundary and no mode regresses; all-`PARITY` is a `REVERT`.
+  2. a narrow safety/correctness guard for one concrete failure mode that only penalizes or suppresses a specific losing/illegal line, adds no new reward, and tunes no scalar tradeoff.
+  A run passes when no tested mode crosses the WORSE boundary (all modes `PARITY` or at least one `IMPROVEMENT`). `PARITY` means no regression was confirmed; it does not prove equality or benefit. The report must name the concrete failure mode and why the change cannot reward a non-failing line. If no such concrete line can be named, use `IMPROVEMENT`.
+- **`IMPROVEMENT` — placement/win-rate gate (default for strategy changes).** Required for every strategy change not eligible for `PARITY`: scalar/weight tuning (even small changes like `food_weight` 3.5→4.0), new reward or penalty terms, evaluation/aggregation/selection policy changes, search/ordering/depth changes, and similar experiments. Do not treat your own confidence that a change will improve placement as a reason to skip the gate. A run passes only when at least one tested mode crosses the BETTER boundary and no mode regresses; all-`PARITY` is a `REVERT`.
 
-Do not label tuning or a new preference "common sense" to avoid the improvement gate. If the change alters a scalar weight, adds a reward, or changes move-selection policy, use `IMPROVEMENT`.
+Do not label tuning or a new preference "common sense" to avoid the improvement gate. Most heuristic ideas do not clear the gate; that is expected, not a reason to weaken it.
 
 ## How a run decides
 
