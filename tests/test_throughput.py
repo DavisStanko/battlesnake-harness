@@ -62,7 +62,7 @@ class TestThroughput(unittest.TestCase):
             raise HarnessGameError("reached 2000 turns")
 
         with mock.patch.object(ab_test, "simulate_game", side_effect=fake):
-            res = ab_test.run_mode("standard", pool, None, None, max_games=3)
+            res = ab_test.run_mode("standard", pool, None, None, "PARITY", False, max_games=3)
         self.assertEqual(res["games"], 0)
 
     def test_load_pool_local_config_and_failures(self):

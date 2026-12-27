@@ -7,8 +7,8 @@ ab_dashboard.py — Single-screen live dashboard for the three-mode harness.
 
 One stage, one Validation Pipeline card showing the modes selected for the run
 (Constrictor, Royale, Standard; all three when no subset is supplied).
-No pool card, no duel row. Chips: RUNNING / QUEUED / PASS / REGRESSION.
-Header status: IDLE / RUNNING / PASS / REGRESSION.
+No pool card, no duel row. Chips: RUNNING / QUEUED / BETTER / WORSE / EQUAL.
+Header status: IDLE / RUNNING / WORSE / BETTER / EQUAL with the target chip.
 Total-run ETA uses live pace (games / elapsed * games left) for the running mode
 when it has completed at least one game. Unmeasured modes are scaled from the
 current live pace with rough relative per-game costs (Constrictor 1x, Royale
@@ -38,7 +38,7 @@ MODE_LABELS: Dict[str, str] = {
     "standard": "Standard 4P",
 }
 FAVICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><text x="50" y="50" dominant-baseline="central" text-anchor="middle" font-size="80">🐍</text></svg>"""
-VERDICT_CHIP = {"KEEP": "PASS", "REVERT": "REGRESSION", "PASS": "PASS", "REGRESSION": "REGRESSION"}
+VERDICT_CHIP = {"KEEP": "BETTER", "REVERT": "WORSE", "PARITY": "EQUAL", "NOT_WORSE": "EQUAL"}
 
 
 # --------------------------------------------------------------------------- ETA
@@ -144,14 +144,19 @@ def header_status(data: Optional[Dict[str, Any]]) -> str:
     if not data:
         return "IDLE"
     modes = data.get("modes", [])
-    has_regression = any(isinstance(m, dict) and mode_chip(m) == "REGRESSION" for m in modes)
+    has_better = any(isinstance(m, dict) and mode_chip(m) == "BETTER" for m in modes)
+    has_worse = any(isinstance(m, dict) and mode_chip(m) == "WORSE" for m in modes)
     verdict = data.get("verdict")
     if verdict:
-        if verdict == "REVERT" or has_regression:
-            return "REGRESSION"
-        return "PASS"
-    if has_regression:
-        return "REGRESSION"
+        if verdict == "REVERT":
+            return "WORSE"
+        if has_better:
+            return "BETTER"
+        if has_worse:
+            return "WORSE"
+        return VERDICT_CHIP.get(verdict, "IDLE")
+    if has_worse:
+        return "WORSE"
     if data.get("running"):
         return "RUNNING"
     return "IDLE"
@@ -160,7 +165,7 @@ def header_status(data: Optional[Dict[str, Any]]) -> str:
 def build_api_data(state: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     data = dict(state or {})
     data.setdefault("desc", "")
-    data.pop("target", None)
+    data.setdefault("target", "PARITY")
     data.setdefault("verdict", None)
     data.setdefault("running", False)
     data.setdefault("max_games", 400)
@@ -390,10 +395,14 @@ _HTML_TEMPLATE = """<!doctype html>
   .badge-status-idle .status-dot { background: var(--draw-color); box-shadow: none; animation: none; }
   .badge-status-running { border-color: rgba(56,189,248,0.4); background: rgba(56,189,248,0.1); color: #38bdf8; }
   .badge-status-running .status-dot { background: #38bdf8; box-shadow: 0 0 10px #38bdf8; }
-  .badge-status-pass { border-color: rgba(16,185,129,0.5); background: rgba(16,185,129,0.15); color: var(--variant-color); font-weight: 700; }
-  .badge-status-pass .status-dot { background: var(--variant-color); box-shadow: 0 0 10px var(--variant-color); animation: none; }
-  .badge-status-regression { border-color: rgba(239,68,68,0.5); background: rgba(239,68,68,0.15); color: var(--danger-color); font-weight: 700; }
-  .badge-status-regression .status-dot { background: var(--danger-color); box-shadow: 0 0 10px var(--danger-color); animation: none; }
+  .badge-status-better { border-color: rgba(16,185,129,0.5); background: rgba(16,185,129,0.15); color: var(--variant-color); font-weight: 700; }
+  .badge-status-better .status-dot { background: var(--variant-color); box-shadow: 0 0 10px var(--variant-color); animation: none; }
+  .badge-status-equal { border-color: rgba(245,158,11,0.5); background: rgba(245,158,11,0.15); color: #f59e0b; font-weight: 700; }
+  .badge-status-equal .status-dot { background: #f59e0b; box-shadow: 0 0 10px #f59e0b; animation: none; }
+  .badge-status-worse { border-color: rgba(239,68,68,0.5); background: rgba(239,68,68,0.15); color: var(--danger-color); font-weight: 700; }
+  .badge-status-worse .status-dot { background: var(--danger-color); box-shadow: 0 0 10px var(--danger-color); animation: none; }
+  .badge-target { font-weight: 700; letter-spacing: 0.03em; font-size: 0.80rem;
+    border-color: rgba(245,158,11,0.4); background: rgba(245,158,11,0.15); color: #f59e0b; }
   .banner { border-radius: var(--pipeline-radius-md); padding: 0.85rem 1rem; margin-bottom: 1.25rem; }
   .banner-title { font-size: 1.05rem; font-weight: 800; margin-bottom: 0.35rem; }
   .banner-desc { color: var(--text-muted); font-size: 0.85rem; }
@@ -423,8 +432,9 @@ _HTML_TEMPLATE = """<!doctype html>
     border-radius: 9999px; font-size: 0.68rem; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; border: 1px solid transparent; }
   .status-chip-queued { background: rgba(156,163,175,0.15); color: var(--text-muted); border-color: rgba(156,163,175,0.25); }
   .status-chip-running { background: rgba(56,189,248,0.12); color: #38bdf8; border-color: rgba(56,189,248,0.35); }
-  .status-chip-pass { background: rgba(16,185,129,0.15); color: var(--pipeline-green); border-color: rgba(16,185,129,0.35); }
-  .status-chip-regression { background: rgba(239,68,68,0.15); color: var(--pipeline-red); border-color: rgba(239,68,68,0.35); }
+  .status-chip-better { background: rgba(16,185,129,0.15); color: var(--pipeline-green); border-color: rgba(16,185,129,0.35); }
+  .status-chip-worse { background: rgba(239,68,68,0.15); color: var(--pipeline-red); border-color: rgba(239,68,68,0.35); }
+  .status-chip-equal { background: rgba(245,158,11,0.15); color: var(--pipeline-amber); border-color: rgba(245,158,11,0.35); }
   .progress-track { height: 7px; min-width: 110px; background: rgba(255,255,255,0.08); border-radius: 9999px; overflow: hidden; }
   .progress-fill { height: 100%; background: linear-gradient(90deg, #3b82f6, var(--variant-color)); border-radius: 9999px; }
   .mode-name { font-family: 'Outfit', sans-serif; font-weight: 700; font-size: 0.92rem; }
@@ -439,11 +449,12 @@ _HTML_TEMPLATE = """<!doctype html>
       <div id="headerSubtext">Testing: Unspecified Experiment</div></div>
   </div>
   <div class="header-badges">
+    <div class="badge badge-target" id="targetBadge"><span id="targetText">🎯 PARITY</span></div>
     <div class="badge badge-status-idle" id="statusBadge"><span class="status-dot" id="statusDot"></span><span id="statusText">IDLE</span></div>
   </div>
 </header>
-<div id="abortedBanner" class="banner" style="display:none; border:2px solid var(--danger-color); background:rgba(239,68,68,0.12);">
-  <div class="banner-title" style="color:var(--danger-color);">⚠️ VARIANT REGRESSION — RUN REVERTED</div>
+<div id="abortedBanner" class="banner" style="display:none; border:2px solid var(--pipeline-amber); background:rgba(245,158,11,0.12);">
+  <div class="banner-title" style="color:var(--pipeline-amber);">⚠️ SIMULATION ABORTED</div>
   <div class="banner-desc" id="abortedBannerReason" style="font-weight:600; font-family:var(--pipeline-font-mono); margin-bottom:0.25rem;"></div>
   <div class="banner-desc" id="abortedBannerDetail"></div>
 </div>
@@ -576,23 +587,24 @@ function render(data){
   const badge=document.getElementById("statusBadge");badge.className="badge badge-status-"+status.toLowerCase();
   document.getElementById("statusText").textContent=status;
   document.getElementById("headerSubtext").textContent="Testing: "+(data.desc||"Unspecified Experiment");
+  document.getElementById("targetText").textContent="🎯 "+(data.target||"PARITY");
   const snap=TimerStore.sync(data);
   const modes={};(data.modes||[]).forEach(m=>modes[m.mode]=m);
   const rows=document.getElementById("matrixTableBody");rows.innerHTML="";
-  let played=0,planned=0;let regression=null;
+  let played=0,planned=0;let worst=null;
   const renderModes=(data.modes||[]).map(m=>m.mode);
   renderModes.forEach(mode=>{
     const m=modes[mode]||{games:0,max_games:400,chip:"QUEUED"};
     const chip=(m.chip||"QUEUED");const cls="status-chip status-chip-"+chip.toLowerCase();
     const pct=m.max_games?Math.min(100,100*m.games/m.max_games):0;
     played+=(m.games||0);planned+=(m.max_games||0);
-    if(chip==="REGRESSION")regression=m;
+    if(chip==="WORSE")worst=m;
     const mean=(m.mean_d===undefined||m.mean_d===null)?null:Number(m.mean_d);
     const deltaText=mean===null?"--":(mean>=0?"+":"")+mean.toFixed(3);
-    const deltaColor=mean===null?"var(--text-muted)":(mean>0.05?"var(--pipeline-green)":(mean<-0.05?"var(--pipeline-red)":"var(--text-muted)"));
+    const deltaColor=mean===null?"var(--text-muted)":(mean>0.05?"var(--pipeline-green)":(mean<-0.05?"var(--pipeline-red)":"var(--pipeline-amber)"));
     const z=(m.z===undefined||m.z===null)?null:Number(m.z);
     const zText=z===null?"--":(z>=0?"+":"")+z.toFixed(2);
-    const zColor=z===null?"var(--text-muted)":(z>=1.645?"var(--pipeline-green)":(z<=-1.645?"var(--pipeline-red)":"var(--text-muted)"));
+    const zColor=z===null?"var(--text-muted)":(z>=1.645?"var(--pipeline-green)":(z<=-1.645?"var(--pipeline-red)":"var(--pipeline-amber)"));
     const varPts=(m.variant_points===undefined||m.variant_points===null)?"--":Number(m.variant_points).toFixed(2);
     const basePts=(m.baseline_points===undefined||m.baseline_points===null)?"--":Number(m.baseline_points).toFixed(2);
     const sd=(m.sd_d===undefined||m.sd_d===null)?"--":Number(m.sd_d).toFixed(3);
@@ -615,10 +627,10 @@ function render(data){
   if(active&&active.games>0&&active.wall_seconds>0){document.getElementById("headerStatRate").textContent=(active.games/active.wall_seconds*60).toFixed(1)+" games/min";}
   else{document.getElementById("headerStatRate").textContent="--";}
   const ab=document.getElementById("abortedBanner");
-  if(regression||data.verdict==="REVERT"){
+  if(worst||data.verdict==="REVERT"){
     ab.style.display="block";
-    const m=regression||{};
-    document.getElementById("abortedBannerReason").textContent=(m.mode?LABELS[m.mode]+": ":"")+(m.reason||"Variant regression — run reverted.");
+    const m=worst||{};
+    document.getElementById("abortedBannerReason").textContent=(m.mode?LABELS[m.mode]+": ":"")+(m.reason||"Variant worse — run ended.");
     document.getElementById("abortedBannerDetail").textContent="Games: "+played+" / "+planned;
   } else { ab.style.display="none"; }
 }
