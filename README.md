@@ -197,6 +197,19 @@ A KEEP is not "97.5% sure it is better". The 2.5% applies to variants that do no
 - **Harness failures.** A game that the harness itself failed to run (a crash, not a snake error) is not a result; it is reported and not scored. A game that reaches 2,000 turns aborts as a harness error and is reported, not scored as a tie.
 - **Placement points.** 3/2/1/0 for 1st to 4th. Ties share the average of the places they cover: a two-way tie for first gives 2.5 each, a three-way tie for first gives 2.0 each, a two-way tie for second gives 1.5 each. See `placement_points` in `ab_decision.py`.
 
+## Choosing a target
+
+Choose `--target` before running, from the change's purpose; do not switch it after seeing results.
+
+- **`PARITY` — no-regression gate (narrow exception).** Allowed only for:
+  1. a snakecheck/bug fix or behavior-preserving refactor; or
+  2. a narrow safety/correctness guard for one concrete failure mode that only penalizes or suppresses a specific losing/illegal line, adds no new reward, and tunes no scalar tradeoff.
+  Example: penalizing our free next-step exits that a strictly larger opponent head can cover only suppresses a concrete losing head-on line, so it is `PARITY`-eligible. Changing `food_weight` from 3.5 to 4.0 tunes a scalar tradeoff, so it requires `IMPROVEMENT`.
+  A run passes when no tested mode crosses the WORSE boundary (all modes `PARITY` or at least one `IMPROVEMENT`). `PARITY` means no regression was confirmed; it does not prove equality or benefit. The report must name the concrete failure mode and why the change cannot reward a non-failing line. If no such concrete line can be named, use `IMPROVEMENT`.
+- **`IMPROVEMENT` — placement/win-rate gate (default for strategy changes).** Required for every strategy change not eligible for `PARITY`: scalar/weight tuning (even small changes like `food_weight` 3.5→4.0), new reward or penalty terms, evaluation/aggregation/selection policy changes, search/ordering/depth changes, and similar experiments. Do not treat your own confidence that a change will improve placement as a reason to skip the gate. A run passes only when at least one tested mode crosses the BETTER boundary and no mode regresses; all-`PARITY` is a `REVERT`.
+
+Do not label tuning or a new preference "common sense" to avoid the improvement gate. Most heuristic ideas do not clear the gate; that is expected, not a reason to weaken it.
+
 ## How a run decides
 
 Each mode asks one of two questions. The target decides which one.
@@ -390,11 +403,11 @@ The harness runs the variant and baseline inside parallel local worker processes
 `--target` is required on every run. Flag names below follow the target design. Match them to the code.
 
 ```bash
-# All three modes (Constrictor 4P, Royale 4P, Standard 4P)
-python ab_test.py --desc "Full regression suite" --target PARITY --modes all --pool pool_snakes.json
+# All three modes (Constrictor 4P, Royale 4P, Standard 4P): targeted safeguard/refactor no-regression gate
+python ab_test.py --desc "Forced-line safety safeguard" --target PARITY --modes all --pool pool_snakes.json
 
-# Improvement candidate, one mode
-python ab_test.py --desc "Starter variant improvement test" --target IMPROVEMENT --modes standard --pool pool_snakes.json
+# Placement/win-rate candidate, one mode
+python ab_test.py --desc "Food-weight tuning candidate" --target IMPROVEMENT --modes standard --pool pool_snakes.json
 ```
 
 Running a subset of modes (`--modes`) uses fewer tests, so the error rate is lower than the limit. The constants stay valid.
