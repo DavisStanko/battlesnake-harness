@@ -232,6 +232,35 @@ class TestDashboard(unittest.TestCase):
         self.assertEqual(modes["constrictor"]["games"], 30)
         self.assertEqual(modes["constrictor"]["max_games"], 30)
 
+
+    def test_dead_active_pid_clears_stale_running_and_eta(self):
+        import os
+        dead_pid = 99999999
+        self.assertFalse(dash._pid_alive(dead_pid))
+        data = dash.build_api_data({
+            "desc": "stale run",
+            "target": "IMPROVEMENT",
+            "running": True,
+            "active_pid": dead_pid,
+            "started_at": 1000.0,
+            "elapsed_seconds": 94.5,
+            "max_games": 400,
+            "modes": [{"mode": "royale", "games": 12, "max_games": 400,
+                       "status": "running", "wall_seconds": 94.24}],
+        })
+        self.assertFalse(data["running"])
+        self.assertTrue(data.get("aborted"))
+        self.assertIsNone(data["eta"]["total_eta_seconds"])
+        self.assertFalse(data["eta"]["eta_available"])
+        self.assertEqual(data["modes"][0]["chip"], "ABORTED")
+        # Live pid stays running.
+        live = dash.build_api_data({
+            "running": True, "active_pid": os.getpid(), "max_games": 10,
+            "modes": [{"mode": "constrictor", "games": 2, "max_games": 10,
+                       "status": "running", "wall_seconds": 4.0}],
+        })
+        self.assertTrue(live["running"])
+
     def test_server_client_update(self):
         state = dash.DashboardServerState()
         srv = dash.start_dashboard_server(state, port=0)
