@@ -38,7 +38,8 @@ MODE_LABELS: Dict[str, str] = {
     "standard": "Standard 4P",
 }
 FAVICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><text x="50" y="50" dominant-baseline="central" text-anchor="middle" font-size="80">🐍</text></svg>"""
-VERDICT_CHIP = {"KEEP": "BETTER", "REVERT": "WORSE", "PARITY": "EQUAL", "NOT_WORSE": "EQUAL"}
+VERDICT_CHIP = {
+    "ABORTED": "ABORTED","KEEP": "BETTER", "REVERT": "WORSE", "PARITY": "EQUAL", "NOT_WORSE": "EQUAL"}
 
 
 # --------------------------------------------------------------------------- ETA
@@ -162,6 +163,24 @@ def header_status(data: Optional[Dict[str, Any]]) -> str:
     return "IDLE"
 
 
+def _pid_alive(pid: Any) -> bool:
+    try:
+        value = int(pid)
+    except (TypeError, ValueError):
+        return True
+    if value <= 0:
+        return True
+    try:
+        os.kill(value, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
 def build_api_data(state: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     data = dict(state or {})
     data.setdefault("desc", "")
@@ -190,6 +209,14 @@ def build_api_data(state: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         m.setdefault("turns", 0)
         m["chip"] = mode_chip(m)
         modes.append(m)
+    if data.get("running") and "active_pid" in data and not _pid_alive(data.get("active_pid")):
+        data["running"] = False
+        data["aborted"] = True
+        for m in modes:
+            if m.get("status") == "running":
+                m["status"] = "done"
+                m["result"] = "ABORTED"
+                m["chip"] = mode_chip(m)
     data["modes"] = modes
     data["header_status"] = header_status(data)
     data["eta"] = calculate_eta(data)
